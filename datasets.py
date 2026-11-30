@@ -637,12 +637,13 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
 
             if ids[i] and (study, ids[i]) in by_id.index:
                 row, how = by_id.loc[(study, ids[i])], "sample id"
-                # e.g. a blister's own metadata row (sample source, visit) has no lesion score, skin type or body
-                # site: the skin row of that site and visit has them
+                # a blister / plasma row (or a skin row with no score) may lack the local severity, skin type or
+                # body site: the skin row of that patient and visit has them. Borrow whichever is missing (a blank
+                # local severity counts, even when the matched row is already a 'lesional' row).
                 blank = lambda v: v is None or v == "" or (not isinstance(v, str) and pd.isna(v))
                 fields = [c for c in ("local_severity", "skin_type", "body_site") if blank(row.get(c))
                           and (c != "local_severity" or site == "lesional")]
-                if fields and str(row.get("site")) != site:                # the row is not a skin row itself
+                if fields:
                     extra, how2 = key_match(exclude=row["sample_id"])
                     got = [c for c in fields if extra is not None and not blank(extra.get(c))]
                     if got:
@@ -667,6 +668,17 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
             [md["study"].astype(str), md["patient"].astype(str), tp])).values, index=md.index)
         own = pd.to_numeric(pd.Series(own_global, dtype=object).reindex(md.index), errors="coerce")
         gl = own.where(own.notna(), pd.to_numeric(gl, errors="coerce"))
+        # a non-lesional / nostril sample of a lesional patient carries the patient's (lesional) score; a 0 in the
+        # book is "no local measurement" rather than "healthy", so it takes the lesional value of the same visit.
+        nonles = md["site"].isin(["non-lesional", "nostril"]) & ~md["group"].eq(E.HEALTHY)
+        if nonles.any():
+            les_val = (pd.to_numeric(gl, errors="coerce").where(md["site"].eq("lesional"))
+                       .groupby([md["study"].astype(str).values, md["patient"].astype(str).values, tp.values]).max())
+            g0 = nonles & pd.to_numeric(gl, errors="coerce").fillna(0).eq(0)
+            if g0.any():
+                take = pd.Series([les_val.get((s, p, t), np.nan) for s, p, t in
+                                 zip(md["study"].astype(str), md["patient"].astype(str), tp)], index=md.index)
+                gl = gl.mask(g0 & take.notna(), take)
         md["global_severity"] = gl.mask(md["group"].eq(E.HEALTHY), 0.0).values
         md["lesion_rank"] = own_rank.values
         md["lesion_rank"] = rank_lesions(md)

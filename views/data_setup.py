@@ -618,12 +618,19 @@ def _bundle_sections(bundle):
                "own labels, so each label is assigned to baseline, mid or follow-up here. The proposal takes the "
                "earliest label of a study as baseline and the latest as follow-up: check it, especially where a "
                "file has only two of three visits. A blank or 'nvt' label counts as baseline.")
+    # the metadata rows cover several timepoints and are matched to the microbiome labels above; they are not
+    # shown here (only the actual data-file labels are)
+    shown = bundle["tmap"][~bundle["tmap"]["dataset"].eq("Metadata file")] if "dataset" in bundle["tmap"].columns \
+            else bundle["tmap"]
     edited = st.data_editor(
-        bundle["tmap"], hide_index=True, key="tp_editor", disabled=["dataset", "study", "label in file", "samples"],
+        shown, hide_index=True, key="tp_editor", disabled=["dataset", "study", "label in file", "samples"],
         column_config={"timepoint": st.column_config.SelectboxColumn("timepoint", options=DS.CANONICAL_TIMEPOINTS,
                                                                      required=True)}, **C.STRETCH_DF)
-    if st.button("Apply timepoint mapping", disabled=edited.equals(bundle["tmap"])):
-        bundle["tmap"] = edited.reset_index(drop=True)
+    if st.button("Apply timepoint mapping", disabled=edited.equals(shown)):
+        # keep the metadata rows (the fallback for unmatched labels) alongside the edited data-file rows
+        meta = bundle["tmap"][bundle["tmap"]["dataset"].eq("Metadata file")] if "dataset" in bundle["tmap"].columns \
+               else bundle["tmap"].iloc[0:0]
+        bundle["tmap"] = pd.concat([edited.reset_index(drop=True), meta.reset_index(drop=True)], ignore_index=True)
         bundle["tp_notes"] = DS.apply_timepoint_map(datasets, bundle["tmap"], bundle.get("metadata_ref"))
         if st.session_state.get("demo_dir") != st.session_state["cfg_root"].strip():
             try:
