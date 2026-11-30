@@ -186,7 +186,9 @@ def score_check(datasets: dict, metadata_file) -> pd.DataFrame:
 def _score_check(bundle):
     path = bundle.get("metadata_file")
     datasets = bundle["datasets"]
-    if not path or not datasets:
+    # `path` may be a DataFrame (in-memory combined metadata) or a file path; test emptiness, not truthiness
+    have_meta = (path is not None) and (not (isinstance(path, pd.DataFrame) and path.empty))
+    if not have_meta or not datasets:
         return
     try:
         tab = score_check(datasets, path)
@@ -194,8 +196,9 @@ def _score_check(bundle):
         st.caption(f"Metadata check not available: {exc}")
         return
     n_diff = int(tab["differs"].sum()) if len(tab) else 0
+    path_label = "the combined metadata (in memory)" if isinstance(path, pd.DataFrame) else str(path)
     with st.expander(f"Check every sample against the metadata file ({n_diff} difference(s))", expanded=n_diff > 0):
-        st.caption(f"File: {path}. 'matched by' says how the sample was matched to a metadata row: by sample id, or "
+        st.caption(f"File: {path_label}. 'matched by' says how the sample was matched to a metadata row: by sample id, or "
                    f"by patient + site + timepoint (+ lesion number); 'patient + timepoint' means only the visit was "
                    f"found (global severity, no local severity). 'in file' is the value written in the matched row, "
                    f"'used' the value in the plots and tests. Expected differences, not counted: a local severity is "

@@ -431,11 +431,15 @@ def read_ngid_metadata(path: str, study: str, hexmap: dict) -> tuple[pd.DataFram
         diag = get("diagnosis")
         lt = get("lesion_type")
         group, stage = _derive_group_stage(study, diag, lt)
+        # local severity is a skin-lesion attribute: keep it only for skin / blister rows; a faecal or plasma
+        # sample has no lesion, so its value (often a spurious 0 in the book) is dropped -> NaN downstream.
+        local_sev = get("local_severity") if site in ("skin", "blister") else ""
         rows.append({
             "sample_id": ds, "raw_id": str(raw).strip(), "study": study, "subject": subject,
             "site": site, "sample_source": get("sample_source"), "lesion_status": lesion_status,
             "timepoint": get("visit") or get("sampling_time") or get("occ") or get("occasion"),
-            "group": group, "stage": stage, "global_severity": "", "local_severity": "",
+            "group": group, "stage": stage,
+            "global_severity": get("global_severity"), "local_severity": local_sev,
             "diagnosis": diag, "lesion_type": lt,
             "fitzpatrick_score": get("fitzpatrick_score") or get("fitzpatrick"),
             "region_location": get("geographic_location_(country_and_or_sea)") or get("geographic_location"),
@@ -792,6 +796,7 @@ def _apply_reference(combined: pd.DataFrame, file_paths: list) -> tuple[pd.DataF
             by_id.setdefault(sid, r)
     study_of, subj_of, group_of, stage_of, gp_of, ls_of, ts_of, rls_of, region_of, batch_of = (
         {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+    _bad = ("", "nan", "none", "<na>", "na")
     for sid, r in by_id.items():
         study_of[sid] = str(r.get("study", "")).strip()
         subj_of[sid] = str(r.get("subject", "")).strip()
@@ -803,6 +808,9 @@ def _apply_reference(combined: pd.DataFrame, file_paths: list) -> tuple[pd.DataF
         rls_of[sid] = str(r.get("lesion_status", "")).strip()
         region_of[sid] = str(r.get("region_location", "") or r.get("region", "")).strip()
         batch_of[sid] = str(r.get("batch", "")).strip()
+        for d in (group_of, stage_of, gp_of, ls_of, ts_of, rls_of, region_of, batch_of):
+            if d[sid].lower() in _bad:
+                d[sid] = ""
 
     if "sample_id" not in combined:
         return combined, notes

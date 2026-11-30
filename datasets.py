@@ -616,10 +616,15 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                 elif cand is not None and len(cand) == 1:
                     row, how = cand.iloc[0], "patient + site + timepoint"
                 elif cand is not None and site == "lesional":
-                    # several lesions of the patient at this visit: lesion number 1 = most severe, 2 = less severe
+                    # several lesions of the patient at this visit: lesion number 1 = most severe, 2 = less
+                    # severe. A sample without its own lesion number (e.g. a blister) is matched to the
+                    # most severe lesion (rank 1).
                     hit = cand[pd.to_numeric(cand["lesion_rank"], errors="coerce") == own_rank[i]]
-                    if len(hit) == 1 and (n_les[i] > 1 or own_rank[i] > 1):
+                    if len(hit) == 1:
                         row, how = hit.iloc[0], "patient + site + timepoint + lesion number"
+                    elif own_rank[i] <= 1 and pd.to_numeric(cand["local_severity"], errors="coerce").notna().any():
+                        sc = pd.to_numeric(cand["local_severity"], errors="coerce")
+                        row, how = cand.loc[sc.idxmax()], "patient + site + timepoint + most severe lesion"
                     else:
                         ambiguous += 1
                 elif cand is not None:                     # several rows of one site: use what they agree on

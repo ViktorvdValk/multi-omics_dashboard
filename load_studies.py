@@ -68,16 +68,20 @@ def _lesion_scores(values: pd.Series, column: str) -> tuple[pd.Series, str]:
 
 
 def local_severity_values(rows: pd.DataFrame, site: pd.Series) -> pd.Series:
-    """The LESION_COLUMN value of every lesional sample as a number (decimal comma allowed); words are scored
-    like the lesion ranking (LESION_ORDER, or severe 3 > moderate 2 > mild 1). NaN for other sites."""
+    """The LESION_COLUMN value of every lesional sample as a number (decimal comma allowed). For a local
+    severity score higher = more severe. A handful of unparseable values are left as NaN instead of
+    discarding the whole column. NaN for other sites."""
     column = LESION_COLUMN.lower() if LESION_COLUMN else None
     if not column or column not in rows:
         return pd.Series(np.nan, index=rows.index)
-    text = rows[column].astype(object).map(lambda v: np.nan if pd.isna(v) or str(v).strip() == ""
-                                           else str(v).strip().replace(",", "."))
-    values = pd.to_numeric(text, errors="coerce")
-    if text.notna().any() and values[text.notna()].isna().any():           # words, not numbers
-        values, _ = _lesion_scores(rows[column], column)
+    raw = rows[column].astype(object).map(lambda v: np.nan if pd.isna(v) or str(v).strip() in ("", "nan", "none", "<na>")
+                                         else str(v).strip().replace(",", "."))
+    values = pd.to_numeric(raw, errors="coerce")
+    # score only the genuinely-word values (e.g. 'severe'); keep the numeric ones as-is
+    words = raw.notna() & values.isna()
+    if words.any():
+        scored, _ = _lesion_scores(raw.where(words), column)
+        values = values.fillna(scored)
     return values.where(site.eq("lesional").values)
 
 

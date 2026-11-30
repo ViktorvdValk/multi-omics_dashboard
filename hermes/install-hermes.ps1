@@ -14,13 +14,17 @@
          the default - no cloud providers. All models on the server appear in
          the Desktop model picker.
       5. Turns off the web toolset, so the agent cannot search or fetch the internet.
-      6. Creates the repository's Python environment (.venv) from pyproject.toml
-         with uv, so the agent can run and test the loaders.
+      6. Creates the repository's Python environment from pyproject.toml/uv.lock
+         with uv, locally in %LOCALAPPDATA%\venvs\<repo>, so the agent can run
+         and test the loaders (via hermes\python.cmd).
       7. Puts a 'Hermes - <repo>' shortcut on the desktop that opens Hermes in
          this repository, so AGENTS.md is loaded.
 
-    Keep this script in the repository root. Each user runs it from their own
-    clone of the repository. Safe to run again. A log is written to %TEMP%\hermes-install-<timestamp>.log.
+    The script can live in the repository root or in a subfolder such as
+    hermes\; it finds the repository root itself (pyproject.toml or .git).
+    The repository may live on a shared drive: everything this script installs
+    goes into the user's own profile, nothing is written to the share. Safe to run again:
+    if the desktop build failed, running it again retries only that part. A log is written to %TEMP%\hermes-install-<timestamp>.log.
 
 .EXAMPLE
     Double-click install-hermes.cmd
@@ -39,6 +43,7 @@ param(
     [string[]]$DisabledToolsets = @("web"),        # names: run 'hermes tools list'
     # -------------------------------------------------------------------------
     [switch]  $NoDesktop,                          # command-line only, no desktop app
+    [switch]  $RebuildDesktop,                     # force a clean rebuild of the desktop app
     [switch]  $Reinstall                           # reinstall even if Hermes is present
 )
 
@@ -67,6 +72,20 @@ if ($OllamaHost -eq "CHANGE-ME") {
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $OllamaBase = "http://${OllamaHost}:$OllamaPort"
+
+# The script may live in a subfolder (e.g. hermes\). The repository root is the
+# first folder upwards that contains pyproject.toml or .git.
+function Find-RepoRoot($start) {
+    $dir = Get-Item -LiteralPath $start
+    while ($dir) {
+        if ((Test-Path (Join-Path $dir.FullName "pyproject.toml")) -or (Test-Path (Join-Path $dir.FullName ".git"))) {
+            return $dir.FullName
+        }
+        $dir = $dir.Parent
+    }
+    return $start
+}
+$RepoRoot = Find-RepoRoot $PSScriptRoot
 
 # ---------------------------------------------------------------------------
 # 1. Proxy
@@ -156,15 +175,12 @@ function Find-Hermes {
     return $null
 }
 
-$Hermes        = Find-Hermes
-$DesktopFailed = $false
+$Hermes = Find-Hermes
 
 if ($Hermes -and -not $Reinstall) {
     Write-Step "Hermes is already installed ($Hermes) - skipping installation"
 } else {
-    $what = "Hermes Agent"
-    if (-not $NoDesktop) { $what += " + Hermes Desktop" }
-    Write-Step "Installing $what from GitHub - this can take 10 to 20 minutes, please wait"
+    Write-Step "Installing Hermes Agent from GitHub - this can take several minutes, please wait"
 
     try {
         $installerText = Invoke-RestMethod -Uri $InstallerUrl -UseBasicParsing -TimeoutSec 60
@@ -174,20 +190,14 @@ if ($Hermes -and -not $Reinstall) {
     $installer = Join-Path $env:TEMP "hermes-install.ps1"
     Set-Content -Path $installer -Value $installerText -Encoding UTF8
 
-    # Run the official installer in its own PowerShell process, so it cannot close this window
+    # Run the official installer in its own PowerShell process, so it cannot close this window.
+    # No browser (Chromium) and no computer-use driver: not needed here, and fewer downloads.
     $psExe    = (Get-Process -Id $PID).Path
-    $baseArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $installer, "-SkipSetup")
-    $code     = 1
-
-    if (-not $NoDesktop) {
-        & $psExe ($baseArgs + "-IncludeDesktop")
-        $code = $LASTEXITCODE
-        if ($code -ne 0) {
-            $DesktopFailed = $true
-            Write-Warn "Installing with the desktop app failed (exit code $code). Retrying without the desktop app..."
-        }
-    }
+    $baseArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $installer, "-NonInteractive")
+    & $psExe ($baseArgs + @("-SkipBrowser", "-SkipComputerUse"))
+    $code = $LASTEXITCODE
     if ($code -ne 0) {
+        Write-Warn "Installer failed with the skip options (exit code $code). Retrying with defaults..."
         & $psExe $baseArgs
         $code = $LASTEXITCODE
     }
@@ -198,6 +208,29 @@ if ($Hermes -and -not $Reinstall) {
     $Hermes = Find-Hermes
     if (-not $Hermes) { Stop-WithError "The installer finished, but the 'hermes' command was not found." }
     Write-Ok "Installed: $Hermes"
+}
+
+# The bootstrap installer leaves tool binaries (node, ripgrep, ...) to Hermes' package manager
+Write-Step "Installing Hermes' tools (node, ripgrep, ...)"
+& $Hermes pm install
+if ($LASTEXITCODE -eq 0) { Write-Ok "Tools installed" } else { Write-Warn "'hermes pm install' reported a problem (exit code $LASTEXITCODE); see the lines above." }
+
+# ---------------------------------------------------------------------------
+# 3b. Desktop app: built separately, so it is also added to an existing install
+#     and a failed build can simply be retried by running this script again
+# ---------------------------------------------------------------------------
+$DesktopOk = $false
+if (-not $NoDesktop) {
+    Write-Step "Building Hermes Desktop - this can take 10 to 20 minutes, please wait"
+    $desktopArgs = @("desktop", "--build-only")
+    if ($RebuildDesktop) { $desktopArgs += "--force-build" }
+    & $Hermes $desktopArgs
+    if ($LASTEXITCODE -eq 0) {
+        $DesktopOk = $true
+        Write-Ok "Hermes Desktop is ready"
+    } else {
+        Write-Warn "Building the desktop app failed (exit code $LASTEXITCODE). The command-line version still works. Run this script again to retry, or add -RebuildDesktop for a clean rebuild."
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -252,9 +285,13 @@ if ($DisabledToolsets.Count -gt 0) {
 
 # ---------------------------------------------------------------------------
 # 6. Python environment for this repository (packages the loaders need)
+#    Created locally per user, NOT on the shared drive: a venv points to its
+#    creator's Python, and parallel 'uv sync' runs on one share would clash.
+#    hermes\python.cmd in the repository finds this environment for each user.
 # ---------------------------------------------------------------------------
-$RepoRoot = $PSScriptRoot
-Write-Step "Setting up the project's Python environment in $RepoRoot\.venv"
+$RepoName = Split-Path $RepoRoot -Leaf
+$VenvDir  = Join-Path $env:LOCALAPPDATA "venvs\$RepoName"
+Write-Step "Setting up the project's Python environment in $VenvDir"
 
 function Find-Uv {
     $cmd = Get-Command uv -ErrorAction SilentlyContinue
@@ -286,22 +323,26 @@ if (-not (Test-Path (Join-Path $RepoRoot "pyproject.toml")) -and -not (Test-Path
         Write-Warn "Could not find or download uv; the Python environment was not created."
     } else {
         Write-Ok "uv: $Uv"
-        $env:UV_NATIVE_TLS = "1"     # trust the Windows certificate store (the proxy may inspect TLS)
-        $env:UV_LINK_MODE  = "copy"  # hardlinks fail on network drives
+        $env:UV_NATIVE_TLS          = "1"       # trust the Windows certificate store (the proxy may inspect TLS)
+        $env:UV_LINK_MODE           = "copy"    # project files are on a network drive
+        $env:UV_PROJECT_ENVIRONMENT = $VenvDir  # local venv instead of .venv on the share
+        $py   = Join-Path $VenvDir "Scripts\python.exe"
         $code = 1
         Push-Location $RepoRoot
         try {
             if (Test-Path "pyproject.toml") {
-                & $Uv sync              # uses .python-version and uv.lock
+                # --frozen: install exactly what uv.lock says and never rewrite the
+                # shared uv.lock; only the maintainer updates it (uv lock).
+                if (Test-Path "uv.lock") { & $Uv sync --frozen } else { & $Uv sync }
             } else {
-                & $Uv venv .venv --python 3.12
-                if ($LASTEXITCODE -eq 0) { & $Uv pip install --python ".venv\Scripts\python.exe" -r requirements.txt }
+                & $Uv venv $VenvDir --python 3.12
+                if ($LASTEXITCODE -eq 0) { & $Uv pip install --python $py -r requirements.txt }
             }
             $code = $LASTEXITCODE
         } finally {
             Pop-Location
+            Remove-Item Env:UV_PROJECT_ENVIRONMENT -ErrorAction SilentlyContinue
         }
-        $py = Join-Path $RepoRoot ".venv\Scripts\python.exe"
         if ($code -eq 0 -and (Test-Path $py)) {
             $VenvOk = $true
             Write-Ok ("Python environment ready: " + (& $py --version))
@@ -320,7 +361,7 @@ try {
     $lnkPath  = Join-Path ([Environment]::GetFolderPath("Desktop")) "Hermes - $repoName.lnk"
     $shell    = New-Object -ComObject WScript.Shell
     $lnk      = $shell.CreateShortcut($lnkPath)
-    if (-not $NoDesktop -and -not $DesktopFailed) {
+    if ($DesktopOk) {
         $lnk.TargetPath  = $Hermes
         $lnk.Arguments   = "desktop --cwd `"$RepoRoot`""
         $lnk.WindowStyle = 7    # keep the helper console window minimised
@@ -342,8 +383,8 @@ try {
 Write-Step "Done"
 Write-Host "    Model : $Model on $OllamaBase/v1 (provider '$ProviderName' in the model picker)"
 Write-Host "    Hermes: $Hermes"
-if ($VenvOk) { Write-Host "    Python: $RepoRoot\.venv" }
-if ($DesktopFailed) { Write-Warn "The desktop app could not be installed; the command-line version is ready." }
+if ($VenvOk) { Write-Host "    Python: $VenvDir (agent uses hermes\python.cmd)" }
+if (-not $NoDesktop -and -not $DesktopOk) { Write-Warn "The desktop app is not ready; the shortcut opens the command-line version. Run this script again to retry." }
 Write-Host "    Start : double-click 'Hermes - $(Split-Path $RepoRoot -Leaf)' on the desktop" -ForegroundColor Green
 Write-Host "    Log   : $script:LogFile"
 try { Stop-Transcript | Out-Null } catch { }
