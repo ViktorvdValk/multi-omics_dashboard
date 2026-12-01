@@ -9,7 +9,7 @@ Layout (the drive is Z:\\ by default; set MULTIOMICS_DRIVE or change it on Data 
 
 Every data file below processed\\ is listed on Data setup with the modality recognised from its CONTENT
 (file names and formats can differ):
-    microbiome  a Biotaviz table ('#class' / 'class id' tree, read counts per sample) or a .biom file;
+    microbiome  a Biotaviz table ('#class' / 'class id' tree, read counts per sample);
                 skin or gut is taken from the metadata of every sample, the file / folder name ('gut', 'faeces',
                 'skin', 'swab' ...) is only a hint that is checked against it
     energy      a table with succinate / fumarate / malate / isocitrate columns (blister fluid or plasma: from the
@@ -17,10 +17,11 @@ Every data file below processed\\ is listed on Data setup with the modality reco
     ceramides   a long table with a ceramide column, or a wide one with ceramide names as columns
 Nothing is loaded until you press Load (one file, or Load all).
 
-All metadata files of all study folders are combined (combine_metadata): rows are matched on study + sample_id
-(rows without sample_id on study + subject + site + lesion status + timepoint), a value missing in one file is
-taken from another, and where files disagree the study's own file (the one in that study's CHDR folder) wins.
-Every disagreement is listed.
+Every data file has ONE metadata file (match_metadata picks it). The metadata files of the loaded data files are
+combined (combine_metadata), in memory only: rows are matched on study + sample_id (rows without sample_id on
+study + subject + site + lesion status + timepoint), a value missing in one file is taken from another, and where
+files disagree the study's own file (the one in that study's CHDR folder) wins. Every disagreement is listed.
+No other file is looked for or read.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ import load_studies as L
 
 DEFAULT_DRIVE = os.environ.get("MULTIOMICS_DRIVE", "Z:\\")
 STUDY_FOLDER = re.compile(r"^CHDR[\s_\-]?(\d{4})", re.I)
-DATA_EXT = (".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt", ".biom")
+DATA_EXT = (".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt")
 MAX_DEPTH = 4                     # folders below a modality folder that are searched
 MODALITIES = {"microbiome": "Microbiome", "ceramides": "Ceramides", "energy": "Energy metabolism",
               "unknown": "skip (not recognised)"}
@@ -47,7 +48,8 @@ PARTS = {"microbiome": ["from metadata", "skin", "gut"], "energy": ["blister", "
          "unknown": ["-"]}
 GUT_WORDS = ("gut", "faec", "fec", "feces", "faeces", "stool", "fc")
 SKIN_WORDS = ("skin", "swab", "nostril", "nasal", "nose", "lesion", "sk")
-METABOLITES = ("succinate", "fumarate", "malate", "isocitrate", "citrate")
+# THE list of energy metabolites: one copy, in energy_loader.py (add a new metabolite there).
+from energy_loader import METABOLITES
 
 # canonical metadata columns (as in meta_data_all_complete.csv) and other spellings found in metadata files
 META_COLUMNS = ["sample_id", "study", "subject", "group", "site", "lesion_status", "region_location", "region",
@@ -111,7 +113,7 @@ def scan(drive: str) -> tuple[list, list]:
         if meta is None:
             st.notes.append(f"{folder.name}: no 'metadata' folder")
         else:
-            st.metadata = [p for p in _files(meta) if p.suffix.lower() != ".biom"]
+            st.metadata = _files(meta)
         if proc is None:
             st.notes.append(f"{folder.name}: no 'processed' folder")
         else:
@@ -174,21 +176,18 @@ def classify(path: Path, study: str, modality_folder: str, study_folder: str) ->
             "modality folder": modality_folder, "file": path.name, "sheet": None, "modality": "unknown",
             "part": "-", "why": "", "size kB": round(path.stat().st_size / 1024, 1) if path.exists() else np.nan}
     name_text = f"{modality_folder} {path.stem}"
-    if path.suffix.lower() == ".biom":
-        item.update(modality="microbiome", why="BIOM file")
+    try:
+        heads = read_head(path)
+    except Exception as exc:                                             # unreadable: listed, not loadable
+        item["why"] = f"cannot read: {exc}"
+        return item
+    for sheet, head in heads.items():
+        kind, why = _kind_of(head)
+        if kind != "unknown":
+            item.update(modality=kind, why=why, sheet=sheet or None)
+            break
     else:
-        try:
-            heads = read_head(path)
-        except Exception as exc:                                         # unreadable: listed, not loadable
-            item["why"] = f"cannot read: {exc}"
-            return item
-        for sheet, head in heads.items():
-            kind, why = _kind_of(head)
-            if kind != "unknown":
-                item.update(modality=kind, why=why, sheet=sheet or None)
-                break
-        else:
-            item["why"] = "no Biotaviz tree, metabolite or ceramide columns found"
+        item["why"] = "no Biotaviz tree, metabolite or ceramide columns found"
     if item["modality"] == "microbiome":
         gut, skin = hint(name_text, GUT_WORDS), hint(name_text, SKIN_WORDS)
         item["part"] = "gut" if gut and not skin else "skin" if skin and not gut else "from metadata"
@@ -237,93 +236,17 @@ def read_raw(path: str, sheet=None) -> pd.DataFrame:
 # The microbiome metadata files are NGID workbooks with one sheet per entity
 # (Investigation, Study, ObservationUnit, 'Sample - NGID', Assay). The sample rows of interest
 # are on the 'Sample - NGID' sheet; reading sheet 0 (Investigation) gives junk rows.
-# Their sample IDs are not the sequencing (DS##NBD##) IDs of the Biotaviz files:
+# The sample id used is the sheet's own 'sequencing_id' (the DS##NBD## id of the Biotaviz files), else the sample
+# identifier itself when it holds a DS##NBD## id:
 #   1806  CMD00304_DS01NBD94      -> strip the prefix        -> DS01NBD94
 #   1947  1394_DS01NBD95          -> strip the prefix        -> DS01NBD95
-#   1947  1393_25443B0F7 (hex)    -> hex barcode; the DS id  -> from the mapping tables
-#   2230  1393_25632A1B1 (hex)    -> same
-# The hex -> DS mapping tables (meta_table1947.csv / meta_table_2230.csv /
-# CHDR1806_16S_update.mapping.xlsx) live next to the study folders; the patient, site, lesion,
-# visit and batch of the sheet are used to sanity-check / infer the match.
-_HEX_RE = re.compile(r"^[A-Fa-f0-9]{6,16}$")
+# Any other id (e.g. a hex swab barcode 1393_25632A1B1) is kept as written: such a sample is matched on patient +
+# site + timepoint only. Only the metadata file itself is read: no mapping table or other file is looked for.
 _DS_RE = re.compile(r"^DS\d+NBD\d+$", re.I)
 
 
-def _hex_maps(start_path) -> dict:
-    """hex swab barcode -> DS##NBD## id, from the bridge file shipped with the dashboard
-    (sample_id_bridge.csv, next to this file). It is built from the study's meta_tables at
-    prototyping time but, once in place, is all the loader needs — so the external meta_table*.csv
-    and the 1806 mapping workbook do NOT have to be present in deployment. Falls back to those
-    tables (up the tree) only if the bridge file is absent."""
-    out = {}
-    here = Path(__file__).resolve().parent
-    bridge = here / "sample_id_bridge.csv"
-    if bridge.is_file():
-        try:
-            t = pd.read_csv(bridge, dtype=str, comment="#")
-            cols = {re.sub(r"[\s\-]+", "_", str(c).strip().lower()): c for c in t.columns}
-            hcol = cols.get("sample_identifier") or cols.get("hex") or cols.get("barcode")
-            scol = cols.get("sequencing_id") or cols.get("ds") or cols.get("seqid")
-            if hcol and scol:
-                for h, s in zip(t[hcol], t[scol]):
-                    if pd.notna(h) and pd.notna(s):
-                        out.setdefault(str(h).strip().split("_")[-1].upper(), str(s).strip().upper())
-        except Exception:
-            pass
-    if out:
-        return out
-    # fallback: the prototyping meta_tables (not present in deployment)
-    dirs = []
-    p = Path(start_path)
-    if p.is_file():
-        p = p.parent
-    cur = p
-    for _ in range(8):
-        dirs.append(cur)
-        if cur == cur.parent:
-            break
-        cur = cur.parent
-    for base in dirs:
-        try:
-            if not base.is_dir():
-                continue
-        except OSError:
-            continue
-        for name in ("meta_table1947.csv", "meta_table_2230.csv"):
-            f = base / name
-            if f.is_file():
-                try:
-                    t = pd.read_csv(f, dtype=str)
-                    hcol = next((c for c in t.columns if re.sub(r"[\s\-]", "_", str(c).strip().lower()) == "samplename"), None)
-                    scol = next((c for c in t.columns if re.sub(r"[\s\-]", "_", str(c).strip().lower()) == "seqid"), None)
-                    if hcol and scol:
-                        for h, s in zip(t[hcol], t[scol]):
-                            if pd.notna(h) and pd.notna(s):
-                                out.setdefault(str(h).strip().upper(), str(s).strip().upper())
-                except Exception:
-                    pass
-        for name in ("CHDR1806_16S_update.mapping.xlsx",):
-            f = base / name
-            if f.is_file():
-                try:
-                    t = pd.read_excel(f, dtype=str)
-                    hcol = scol = None
-                    for c in t.columns:
-                        if re.sub(r"[\s\-]+", "_", str(c).strip().lower()) == "sample-id":
-                            hcol = c
-                        if re.sub(r"[\s\-]+", "_", str(c).strip().lower()) == "cm_id":
-                            scol = c
-                    if hcol is not None and scol is not None:
-                        for h, s in zip(t[hcol], t[scol]):
-                            if pd.notna(h) and pd.notna(s):
-                                out.setdefault(str(h).strip().upper(), str(s).strip().upper())
-                except Exception:
-                    pass
-    return out
-
-
-def _bridged_id(raw: str, study: str, hexmap: dict) -> tuple[str, str]:
-    """(canonical DS id, how it was bridged)."""
+def _bridged_id(raw: str) -> tuple[str, str]:
+    """(canonical DS id, how it was read)."""
     s = str(raw).strip()
     if _DS_RE.match(s):
         return s.upper(), "as written"
@@ -331,11 +254,6 @@ def _bridged_id(raw: str, study: str, hexmap: dict) -> tuple[str, str]:
     m = re.match(r"^[A-Za-z0-9]+_+(DS\d+NBD\d+)$", s, re.I)
     if m:
         return m.group(1).upper(), "prefix stripped"
-    # hex barcode: 1393_25632A1B1 / 1394_43969CCDD / bare hex
-    parts = s.split("_")
-    for cand in (parts[-1], s):
-        if _HEX_RE.match(cand.strip()) and cand.strip().upper() in hexmap:
-            return hexmap[cand.strip().upper()], "hex barcode -> mapping table"
     return s.upper(), "unrecognised"
 
 
@@ -362,7 +280,7 @@ def _derive_group_stage(study: str, diagnosis: str, lesion_type: str) -> tuple[s
     return "", ""
 
 
-def read_ngid_metadata(path: str, study: str, hexmap: dict) -> tuple[pd.DataFrame, list]:
+def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
     """The 'Sample - NGID' sheet of an NGID workbook as a flat metadata frame (one row per sample),
     with the sample IDs bridged to the DS##NBD## sequencing IDs of the Biotaviz files.
     Returns (frame, notes). Empty frame if the file is not an NGID workbook."""
@@ -389,25 +307,25 @@ def read_ngid_metadata(path: str, study: str, hexmap: dict) -> tuple[pd.DataFram
         return pd.DataFrame(), []
     notes = []
     rows = []
+    other_study = []                       # observation units with only another study's patient number
     bridged = collections.Counter()
     for r in it:
         raw = r[col[need]]
         if raw is None or not str(raw).strip():
             continue
         get = lambda name: (str(r[col[name]]).strip() if name in col and col[name] < len(r) and r[col[name]] is not None else "")
-        # Prefer the workbook's own 'sequencing_id' column (the DS##NBD## id, baked in at build time):
-        # it needs no external mapping table, so this works in deployment where meta_table*.csv are absent.
+        # the workbook's own 'sequencing_id' column (the DS##NBD## id) first, else the sample identifier
         seq = get("sequencing_id")
         if re.match(r"^[A-Za-z0-9]*DS\d+NBD\d+$", str(seq).strip(), re.I):
             m = re.search(r"(DS\d+NBD\d+)$", str(seq).strip(), re.I)
             ds, how = m.group(1).upper(), "sequencing_id column"
         else:
-            ds, how = _bridged_id(raw, study, hexmap)
+            ds, how = _bridged_id(raw)
         bridged[how] += 1
         ou = get("observation_unit_identifier")
         src = get("sample_source").lower()
         # site: gut / blister / plasma first (energy), then skin (lesion words contain 'lesion' too)
-        if re.search(r"faec|fec|stool", src):
+        if re.search(L.GUT_PATTERN, src):
             site = "gut"
         elif "blister" in src:
             site = "blister"
@@ -417,12 +335,14 @@ def read_ngid_metadata(path: str, study: str, hexmap: dict) -> tuple[pd.DataFram
             site = "skin"
         else:
             site = ""
-        # patient number: the number after the study's own prefix (dual OUs like 1393_22_1394_13 carry both)
+        # patient number: the number after the study's own prefix (dual OUs like 1393_22_1394_13 carry both; see
+        # datasets.STUDY_ID_PREFIXES). An OU with only another study's number is a different numbering: no patient.
         subject = ""
-        pref = {"1806": "CMD00304", "1947": "1394", "2230": "1393"}.get(study, study)
-        m = re.search(re.escape(pref) + r"_(\d+)", ou)
-        if m:
-            subject = m.group(1)
+        numbers = DS.study_numbers(ou)
+        if study in numbers:
+            subject = numbers[study]
+        elif numbers:
+            other_study.append(ou)
         elif ou:
             nums = re.findall(r"\d+", ou)
             subject = nums[-1] if nums else ou
@@ -436,6 +356,7 @@ def read_ngid_metadata(path: str, study: str, hexmap: dict) -> tuple[pd.DataFram
         local_sev = get("local_severity") if site in ("skin", "blister") else ""
         rows.append({
             "sample_id": ds, "raw_id": str(raw).strip(), "study": study, "subject": subject,
+            "observation_unit": ou,                  # kept: it links a patient in two studies (datasets._link_persons)
             "site": site, "sample_source": get("sample_source"), "lesion_status": lesion_status,
             "timepoint": get("visit") or get("sampling_time") or get("occ") or get("occasion"),
             "group": group, "stage": stage,
@@ -452,11 +373,12 @@ def read_ngid_metadata(path: str, study: str, hexmap: dict) -> tuple[pd.DataFram
     unrec = int(bridged.get("unrecognised", 0))
     if unrec:
         ex = df.loc[df["_bridged"] == "unrecognised", "raw_id"].tolist()[:5]
-        notes.append(f"[metadata] {p.name}: {unrec} sample id(s) could not be bridged to a DS##NBD## id "
-                     f"(no mapping table found, e.g. {ex}); they will only match on patient + site + timepoint")
-    if bridged.get("hex barcode -> mapping table"):
-        notes.append(f"[metadata] {p.name}: {bridged['hex barcode -> mapping table']} hex barcode sample id(s) "
-                     f"bridged to DS##NBD## ids via the mapping tables")
+        notes.append(f"[metadata] {p.name}: {unrec} sample id(s) are not a DS##NBD## id and the row has no "
+                     f"sequencing_id (e.g. {ex}); they will only match on patient + site + timepoint")
+    if other_study:
+        notes.append(f"[metadata] {p.name}: {len(other_study)} row(s) have only another study's patient number in "
+                     f"observation_unit_identifier (e.g. {other_study[:3]}); in study {study} that number can be a "
+                     f"different person, so their patient is left blank (matched by sample id only)")
     return df, notes
 
 
@@ -471,8 +393,7 @@ def cell_values(path: str) -> frozenset:
             if any(re.match(r"(?i)^sample", s) for s in wb.sheetnames):
                 m = re.search(r"CHDR\s*[_\-]?(\d{4})", p.parent.parent.name) or re.search(r"CHDR\s*[_\-]?(\d{4})", p.parent.name)
                 study = m.group(1) if m else ""
-                hexmap = _hex_maps(path)
-                df, _ = read_ngid_metadata(path, study, hexmap)
+                df, _ = read_ngid_metadata(path, study)
                 wb.close()
                 if not df.empty:
                     vals = {_clean(v).lower() for v in df.values.ravel()}
@@ -497,7 +418,7 @@ def _name_features(name: str) -> dict:
     loc = ""
     if re.search(r"skin|swab|nostril|nasal|\bsk\b|lesion", low):
         loc = "skin"
-    elif re.search(r"gut|faec|fec|stool|faeces", low):
+    elif re.search(L.GUT_PATTERN, low):
         loc = "gut"
     elif "blister" in low:
         loc = "blister"
@@ -527,9 +448,10 @@ def _name_score(data_name: str, meta_name: str) -> float:
 
 def match_metadata(chosen: list, studies: list, ids_of, values_of) -> tuple[list, pd.DataFrame, list]:
     """The metadata files to combine for the loaded data files `chosen`: for EACH loaded data file, the ONE
-    metadata file with the most similar name (its study number + location must match; the closest name wins).
-    So only the metadata table that actually describes a dataset is used — not every table in the study
-    folder. ids_of(values_of) are still used to report how many of a file's sample ids each dataset holds.
+    metadata file that belongs to it. A file that holds sample ids of the data file (ids_of / values_of) wins over
+    one that holds none; among those the most similar name wins (study number, skin / gut / blister / plasma,
+    version V1 / V2, other words of the name), and on a tie the file of the data file's own study folder.
+    So only the metadata table that actually describes a dataset is used, not every table in the study folder.
     Returns ([(path, folder study)], table data file -> metadata files, notes)."""
     all_meta = [(str(p), s.study) for s in studies for p in s.metadata]
     used, rows, notes = {}, [], []
@@ -537,15 +459,17 @@ def match_metadata(chosen: list, studies: list, ids_of, values_of) -> tuple[list
         dname = it.get("file", "")
         # candidates that share the dataset's study number (or, if none, any) and, if the dataset names a
         # location, that location too; then pick the most similar name.
-        d = _name_features(dname)
         scored = []
         for p, st in all_meta:
             s = _name_score(dname, Path(p).name)
             own = (st == it["study"])
             scored.append((s + (1.0 if own else 0.0), own, p, st))
-        scored.sort(key=lambda x: (-x[0], -int(x[1])))
-        best = scored[0] if scored else (0.0, False, None, None)
         ids = ids_of(it)
+        # a metadata file that holds none of the file's sample ids never wins over one that holds some of them;
+        # among the files that do (or when the ids are unknown) the most similar name wins, as before
+        holds = {p: bool(ids & values_of(p)) for _, _, p, _ in scored} if ids else {}
+        scored.sort(key=lambda x: (-int(holds.get(x[2], False)), -x[0], -int(x[1])))
+        best = scored[0] if scored else (0.0, False, None, None)
         if best[2] is None:
             notes.append(f"[metadata] {dname}: no metadata file found for it")
         else:
@@ -554,7 +478,6 @@ def match_metadata(chosen: list, studies: list, ids_of, values_of) -> tuple[list
             if ids and n_hit < len(ids):
                 notes.append(f"[metadata] {dname}: metadata file {Path(best[2]).name} holds "
                              f"{n_hit} of its {len(ids)} sample ids ({len(ids) - n_hit} have no metadata row)")
-        own_hit = sum(1 for p, _ in all_meta if p == best[2] and ids and any(i in values_of(p) for i in ids))
         rows.append({"study": it["study"], "data file": dname,
                      "metadata files": Path(best[2]).name if best[2] else "none",
                      "sample ids found": f"{len([1 for i in ids if i in values_of(best[2])])} of {len(ids)}"
@@ -603,8 +526,7 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
         df = pd.DataFrame()
         # NGID workbooks (multi-sheet) hold their sample rows on the 'Sample - NGID' sheet
         try:
-            hexmap = _hex_maps(path)
-            df, nnotes = read_ngid_metadata(path, folder_study, hexmap)
+            df, nnotes = read_ngid_metadata(path, folder_study)
             notes += nnotes
         except Exception:
             df = pd.DataFrame()
@@ -675,26 +597,20 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
         merged.append(row)
     combined = pd.DataFrame(merged)
     combined = combined[META_COLUMNS + [c for c in combined.columns if c not in META_COLUMNS]]
-    # Clinical reference: canonical study attribution (dual-enrolled patients), subject, group,
-    # stage and severity. The NGID sheets carry patient/site/lesion/visit but not the scores; the
-    # reference (meta_data_all_complete.csv) has them in the same DS##NBD## id space. Where a sample
-    # is in the reference it is attributed to the reference's study, so a sample that appears in two
-    # study folders (a shared sequencing run) lands once, in its true study.
-    combined, ref_notes = _apply_reference(combined, [str(p) for p, _ in files])
-    notes += ref_notes
-    flags = _patient_level_flags(combined)
+    # Only the metadata files given are used: no other (reference) file is looked for or read.
+    flags += _patient_level_flags(combined)          # keep the between-file and patient-id flags gathered above
     disc = pd.DataFrame(flags, columns=["kind", "study", "item", "field", "used", "values", "files", "rule"])
     n_multi = int((allrows.groupby("_key")["_file"].nunique() > 1).sum())
     notes.append(f"[metadata] combined {len(allrows)} rows of {len(frames)} file(s) into {len(combined)} samples"
                  + (f"; {n_multi} sample(s) are in more than one file" if n_multi else "")
                  + (f"; {len(disc)} discrepancies (see the list on Data setup)" if len(disc) else "; no discrepancies"))
-    # 1806 has no MF patients: any MF group on a 1806 row is an artifact (a leak from the
-    # reference-enrichment of a shared subject number). Clear it to the patient's actual group.
+    # 1806 has no MF patients: any MF group on a 1806 row is an artifact. Clear it to the patient's actual group.
     mf_1806 = (combined["study"].astype(str).str.strip() == "1806") & \
               (combined["group"].astype(str).str.strip().str.lower() == "mf")
     if mf_1806.any():
         for subj in combined.loc[mf_1806, "subject"].unique():
-            others = combined[(combined["subject"].astype(str) == subj) &
+            others = combined[(combined["study"].astype(str).str.strip() == "1806") &
+                              (combined["subject"].astype(str) == subj) &
                               (combined["group"].astype(str).str.strip().str.lower().isin(["psoriasis", "healthy"]))]
             fix = others["group"].iloc[0] if len(others) else "psoriasis"
             combined.loc[mf_1806 & (combined["subject"].astype(str) == subj), "group"] = fix
@@ -743,127 +659,6 @@ def _unify_subjects(allrows: pd.DataFrame, notes: list) -> list:
         notes.append(f"[metadata] study {study}: {len(linked)} patient id(s) of other metadata files linked to the "
                      f"clinical metadata by number (e.g. '{ex[0]}' = '{ex[1]}')")
     return flags
-
-
-# =============================================================== clinical reference enrichment
-def _find_reference() -> Path | None:
-    """The clinical reference table (meta_data_all_complete.csv or a flat metadata_all csv) anywhere
-    above the current data drive / up the workspace tree. It is the canonical source of study,
-    subject, group, stage and severity for the microbiome samples."""
-    here = Path(__file__).resolve().parent
-    candidates = [
-        "meta_data_all/meta_data_all_complete.csv",
-        "meta_data_all/meta_data_all3_new.csv",
-        "meta_data_all_complete.csv",
-        "meta_data_all3_new.csv",
-    ]
-    cur = here
-    for _ in range(8):
-        for c in candidates:
-            p = cur / c
-            if p.is_file():
-                return p
-        if cur == cur.parent:
-            break
-        cur = cur.parent
-    return None
-
-
-def _apply_reference(combined: pd.DataFrame, file_paths: list) -> tuple[pd.DataFrame, list]:
-    """Enrich the combined metadata with the clinical reference (canonical study, subject, group,
-    stage, severity). Returns (combined, notes). No-op (empty notes) when no reference is found."""
-    notes = []
-    ref_path = _find_reference()
-    if ref_path is None:
-        notes.append("[metadata] no clinical reference (meta_data_all_complete.csv) found above the data "
-                     "drive: group / stage / severity are taken from the NGID sheets' diagnosis / "
-                     "lesion_type only")
-        return combined, notes
-    try:
-        ref = pd.read_csv(ref_path, dtype=str)
-    except Exception as exc:
-        notes.append(f"[metadata] clinical reference {ref_path.name} could not be read ({exc})")
-        return combined, notes
-    ref.columns = [re.sub(r"[\s\-]+", "_", str(c).strip().lower()) for c in ref.columns]
-    ref = ref.dropna(subset=["sample_id"]) if "sample_id" in ref else ref
-    if "sample_id" not in ref or ref.empty:
-        notes.append("[metadata] clinical reference has no sample_id column; not used")
-        return combined, notes
-    by_id = {}
-    for _, r in ref.iterrows():
-        sid = str(r["sample_id"]).strip().lower()
-        if sid:
-            by_id.setdefault(sid, r)
-    study_of, subj_of, group_of, stage_of, gp_of, ls_of, ts_of, rls_of, region_of, batch_of = (
-        {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
-    _bad = ("", "nan", "none", "<na>", "na")
-    for sid, r in by_id.items():
-        study_of[sid] = str(r.get("study", "")).strip()
-        subj_of[sid] = str(r.get("subject", "")).strip()
-        group_of[sid] = str(r.get("group", "")).strip()
-        stage_of[sid] = str(r.get("stage", "")).strip()
-        gp_of[sid] = str(r.get("global_severity", "")).strip()
-        ls_of[sid] = str(r.get("local_severity", "")).strip()
-        ts_of[sid] = str(r.get("timepoint", "")).strip()
-        rls_of[sid] = str(r.get("lesion_status", "")).strip()
-        region_of[sid] = str(r.get("region_location", "") or r.get("region", "")).strip()
-        batch_of[sid] = str(r.get("batch", "")).strip()
-        for d in (group_of, stage_of, gp_of, ls_of, ts_of, rls_of, region_of, batch_of):
-            if d[sid].lower() in _bad:
-                d[sid] = ""
-
-    if "sample_id" not in combined:
-        return combined, notes
-    sids = combined["sample_id"].astype(str).str.strip().str.lower()
-    n = int(sids.isin(by_id).sum())
-    # canonical study: where the reference says a sample belongs to another study (dual-enrolled),
-    # re-attribute it and drop the duplicate that the NGID sheets produced in the other folder.
-    ref_study = sids.map(lambda x: study_of.get(x, ""))
-    changed_study = ref_study.ne("") & (ref_study != combined["study"])
-    combined["study"] = combined["study"].mask(changed_study, ref_study[changed_study])
-    if changed_study.any():
-        before = len(combined)
-        combined = combined.drop_duplicates(subset=["study", "sample_id"], keep="last").reset_index(drop=True)
-        notes.append(f"[metadata] {int(changed_study.sum())} dual-enrolled sample(s) re-attributed to the "
-                     f"clinical reference's study; {before - len(combined)} duplicate row(s) removed")
-    # subject / group / stage / severity from the reference (the sheet's value is kept when the reference
-    # has no row for that sample, or no value)
-    def fill(col, src_map, keep_blank_only=True):
-        if col not in combined:
-            combined[col] = ""
-        m = sids.map(lambda x: src_map.get(x, ""))
-        if keep_blank_only:
-            combined[col] = combined[col].mask((combined[col].astype(str).str.strip() == "") & m.ne(""), m)
-        else:
-            combined[col] = m.mask(m.eq(""), combined[col])
-    subj_new = sids.map(lambda x: subj_of.get(x, ""))
-    keep_subj = combined["subject"].astype(str).str.strip().eq("")
-    combined["subject"] = combined["subject"].mask(keep_subj & subj_new.ne(""), subj_new)
-    fill("group", group_of)
-    # STAGE: the NGID sheet's per-sample diagnosis is the authority (a patient's stage may differ over
-    # time and across lesions, and the sequencing metadata is more correct than the flat reference).
-    # Keep each sample's own stage; only fill it from the reference where the sheet left it blank.
-    fill("stage", stage_of)
-    # healthy patients have no MF stage
-    healthy = combined["group"].astype(str).str.strip().str.lower().isin(["healthy", "hv"])
-    combined["stage"] = combined["stage"].where(~healthy, "")
-    fill("global_severity", gp_of)
-    fill("local_severity", ls_of)
-    if "lesion_status" in combined:
-        ls_new = sids.map(lambda x: rls_of.get(x, ""))
-        combined["lesion_status"] = combined["lesion_status"].mask(
-            combined["lesion_status"].astype(str).str.strip().eq("") & ls_new.ne(""), ls_new)
-    if "region_location" in combined:
-        rg_new = sids.map(lambda x: region_of.get(x, ""))
-        combined["region_location"] = combined["region_location"].mask(
-            combined["region_location"].astype(str).str.strip().eq("") & rg_new.ne(""), rg_new)
-    if "batch" in combined:
-        bt_new = sids.map(lambda x: batch_of.get(x, ""))
-        combined["batch"] = combined["batch"].mask(
-            combined["batch"].astype(str).str.strip().eq("") & bt_new.ne(""), bt_new)
-    notes.append(f"[metadata] clinical reference {ref_path.name}: {n} of {len(combined)} samples matched "
-                 f"(study / subject / group / stage / severity filled from it)")
-    return combined, notes
 
 
 def _patient_level_flags(m: pd.DataFrame) -> list:

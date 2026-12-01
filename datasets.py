@@ -34,7 +34,9 @@ import pandas as pd
 import skin_engine as E
 
 MD_COLS = ["study", "sample", "patient", "site", "group", "severity", "skin_type", "timepoint", "pasi", "body_site",
-           "lesion_rank", "lesion", "local_severity", "global_severity", "healthy_match"]
+           "lesion_rank", "lesion", "local_severity", "global_severity", "healthy_match", "person"]
+# person: the patient, or for a patient who is in two studies one id for both study patients ('1947|13 = 2230|22');
+# permutation tests that pool studies move a person's samples together (see harmonise and skin_engine.make_permuter)
 # location codes of a patient's second, less severe lesion in the concentration tables (first lesion: l1 / x1 / tl)
 SECOND_LESION_CODES = {"x2", "le2", "l2", "lesional-2", "lesional2"}
 SKIN_SITES = ("non-lesional", "lesional", "healthy", "nostril")
@@ -158,6 +160,7 @@ def microbiome_datasets(mat: pd.DataFrame, md: pd.DataFrame, notes=()) -> dict:
     md = md.copy()
     parts = md["patient"].astype(str).str.split("|", n=1, expand=True)
     md["patient"] = parts[0].map(norm_study) + "|" + parts[1].map(norm_subject)
+    md["person"] = md["patient"]                             # linked across studies in harmonise
     raw_tp = norm_timepoint(md["timepoint"])
     pseudo = float(mat.values[mat.values > 0].min() / 2)
     clr_all = E.clr_by_compartment(mat, md, pseudo)          # once, on everything: independent of filters
@@ -177,9 +180,12 @@ def microbiome_datasets(mat: pd.DataFrame, md: pd.DataFrame, notes=()) -> dict:
 
 
 # =============================================================== concentration tables
-def tidy_table(raw: pd.DataFrame, feature_aliases, name: str, default_study=None, default_site=None):
+def tidy_table(raw: pd.DataFrame, feature_aliases, name: str, default_study=None, default_site=None,
+               feature_filter=None):
     """Standardise a long or wide concentration table. Returns (tidy long DataFrame, notes).
-    tidy columns: study, subject, timepoint, site, feature, value (+ group, severity, pasi ... when present)."""
+    tidy columns: study, subject, timepoint, site, feature, value (+ group, severity, pasi ... when present).
+    feature_filter: optional function feature-name -> True if it may be a feature (energy metabolism:
+    only the metabolites of energy_loader.METABOLITES). Default None keeps every numeric column, as before."""
     notes = []
     df = raw.copy()
     df.columns = [re.sub(r"[\s\-]+", "_", str(c).strip().lower()) for c in df.columns]
@@ -203,12 +209,25 @@ def tidy_table(raw: pd.DataFrame, feature_aliases, name: str, default_study=None
         raise ValueError(f"[{name}] no subject column found. Columns: {list(raw.columns)}")
     if "value" not in df or "feature" not in df:               # wide table -> long
         ids = [c for c in df.columns if c in COLUMN_ALIASES or c.startswith(("_ignore_", "_meta_"))]
-        feats = [c for c in df.columns if c not in ids and to_number(df[c]).notna().any()]
+        numeric = [c for c in df.columns if c not in ids and to_number(df[c]).notna().any()]
+        if feature_filter is not None:
+            feats = [c for c in numeric if feature_filter(original.get(c, c))]
+            skipped = [original.get(c, c) for c in numeric if not feature_filter(original.get(c, c))]
+            if skipped:
+                notes.append(f"[{name}] column(s) not used as features (feature_filter): {skipped}")
+        else:
+            feats = numeric
         if not feats:
             raise ValueError(f"[{name}] need a long table (feature + value columns) or a wide table with "
                              f"numeric feature columns. Columns: {list(raw.columns)}")
         df = df.melt(id_vars=ids, value_vars=feats, var_name="feature", value_name="value")
         df["feature"] = df["feature"].map(lambda c: original.get(c, c))
+    elif feature_filter is not None:                            # long table: drop features that fail the filter
+        kept = df["feature"].map(feature_filter)
+        dropped = sorted(set(_text(df.loc[~kept, "feature"])))
+        if dropped:
+            notes.append(f"[{name}] row(s) of feature(s) not used as features (feature_filter): {dropped}")
+            df = df.loc[kept]
     text = _text(df["value"])
     df["value"] = to_number(df["value"])
     odd = df["value"].isna() & ~text.str.lower().isin({"", "nan", "none", "<na>"})
@@ -284,6 +303,7 @@ def abundance_dataset(name, label, tidy, notes, feature_label) -> Dataset:
         md[c] = np.nan
     md["lesion"] = pd.array(first["lesion"].values, dtype="string") if "lesion" in first else pd.array([""] * len(first), dtype="string")
     md["healthy_match"] = ""
+    md["person"] = md["patient"]                             # linked across studies in harmonise
     second = (first["_second_lesion"].eq(True).values if "_second_lesion" in first
               else np.zeros(len(first), bool))
     md["lesion_rank"] = np.where(md["site"].eq("lesional"), np.where(second, 2.0, 1.0), np.nan)
@@ -308,7 +328,7 @@ def rank_lesions(md: pd.DataFrame) -> pd.Series:
         return rank
     tp = md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str)
     sev = pd.to_numeric(md["local_severity"], errors="coerce")
-    for _, idx in md[les].groupby([md.loc[les, "patient"].astype(str).values, tp[les].values]).groups.items():
+    for _, idx in md[les].groupby([md.loc[les, "patient"].astype(str).to_numpy(dtype=object), tp[les].to_numpy(dtype=object)]).groups.items():
         if len(idx) < 2:
             rank.loc[idx] = 1.0
         elif sev.loc[idx].notna().all() and sev.loc[idx].nunique() > 1:
@@ -381,6 +401,7 @@ class MetadataReference:
     patients: pd.DataFrame              # index 'study|subject': group, severity, pasi
     notes: list = field(default_factory=list)
     label: str = METADATA_LABEL
+    persons: dict = field(default_factory=dict)  # 'study|subject' -> person, for patients who are in two studies
 
     @property
     def subjects(self) -> dict:
@@ -424,8 +445,10 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
     if (~keep).any():
         notes.append(f"[metadata] {int((~keep).sum())} row(s) without study or subject are not used")
     m, sample, study, subj_raw = m[keep].copy(), sample[keep], study[keep], subj_raw[keep]
-    subject = subj_raw.map(norm_subject)
+    subject = pd.Series([own_subject(norm_subject(s), st) for s, st in zip(subj_raw, study)], index=subj_raw.index)
     patient = study + "|" + subject
+    persons, person_notes = _link_persons(m, study, patient)
+    notes += person_notes
 
     compartment = _text(m["site"]).str.lower() if "site" in m else pd.Series("", index=m.index)
     status = _text(get("lesion_status")).str.lower().str.replace(r"[ _]", "-", regex=True)
@@ -495,7 +518,57 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
     notes.insert(0, f"[metadata] {path}: {len(rows)} rows, {len(patients)} patients in studies "
                     f"{', '.join(sorted(rows['study'].unique()))}. Group, severity, PASI, global and local severity, "
                     f"skin type and body site of every dataset come from this file only.")
-    return MetadataReference(str(path), rows, patients, notes)
+    return MetadataReference(str(path), rows, patients, notes, persons=persons)
+
+
+# columns that can hold an id with the numbers of several studies ('1393_22_1394_13')
+ID_LINK_COLUMNS = ("subject", "observation_unit", "observation_unit_identifier")
+
+
+def _link_persons(m: pd.DataFrame, study: pd.Series, patient: pd.Series) -> tuple[dict, list]:
+    """{patient: person} for the patients who are in more than one study: a metadata row whose subject or observation
+    unit holds the numbers of two studies ('1393_22_1394_13') links its own patient to the patients those numbers
+    stand for (2230|22 and 1947|13). Links are only made between studies: two patients of the SAME study in one
+    person means the ids contradict each other; such a group is not linked and is listed in the notes."""
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for c in [c for c in ID_LINK_COLUMNS if c in m]:
+        for value, own in zip(_text(m[c]).values, patient.values):
+            group = {f"{s}|{norm_subject(n)}" for s, n in study_numbers(value).items()} | {own}
+            if len({g.split("|", 1)[0] for g in group}) >= 2:          # numbers of at least two studies
+                first = find(own)
+                for g in group:
+                    parent[find(g)] = first
+    components = {}
+    for x in parent:
+        components.setdefault(find(x), set()).add(x)
+    persons, conflicts = {}, []
+    for members in components.values():
+        if len(members) < 2:
+            continue
+        studies = [x.split("|", 1)[0] for x in members]
+        if len(set(studies)) < len(studies):
+            conflicts.append(" = ".join(sorted(members)))
+            continue
+        person = " = ".join(sorted(members))
+        persons.update({x: person for x in members})
+    notes = []
+    if persons:
+        ex = sorted(set(persons.values()))
+        notes.append(f"[metadata] {len(ex)} person(s) are in more than one study (e.g. {ex[0]}): each study keeps its "
+                     f"own patient number, and tests that pool studies move the samples of one person together")
+    if conflicts:
+        notes.append(f"[metadata] {len(conflicts)} group(s) of ids link two patients of the same study (e.g. "
+                     f"{conflicts[0]}); they contradict each other and are not linked: check the subject / observation "
+                     f"unit ids")
+    return persons, notes
 
 
 def apply_patient_metadata(datasets: dict, ref: MetadataReference | None) -> list:
@@ -594,7 +667,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
             ids = (ds.sample_ids.reindex(md.index).fillna("").astype(str) if ds.sample_ids is not None
                    else pd.Series("", index=md.index))
         lesional = md["site"].eq("lesional")
-        n_les = lesional.groupby([md["patient"].astype(str).values, tp.values]).transform("sum")
+        n_les = lesional.groupby([md["patient"].astype(str).to_numpy(dtype=object), tp.to_numpy(dtype=object)]).transform("sum")
         out = pd.DataFrame(index=md.index, columns=["matched by", "metadata sample", "local_severity", "skin_type",
                                                     "body_site"], dtype=object)
         out["matched by"] = "patient only"
@@ -673,7 +746,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
         nonles = md["site"].isin(["non-lesional", "nostril"]) & ~md["group"].eq(E.HEALTHY)
         if nonles.any():
             les_val = (pd.to_numeric(gl, errors="coerce").where(md["site"].eq("lesional"))
-                       .groupby([md["study"].astype(str).values, md["patient"].astype(str).values, tp.values]).max())
+                       .groupby([md["study"].astype(str).to_numpy(dtype=object), md["patient"].astype(str).to_numpy(dtype=object), tp.to_numpy(dtype=object)]).max())
             g0 = nonles & pd.to_numeric(gl, errors="coerce").fillna(0).eq(0)
             if g0.any():
                 take = pd.Series([les_val.get((s, p, t), np.nan) for s, p, t in
@@ -700,10 +773,51 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
 
 
 # =============================================================== matching patients across files
+# A patient is study + number: number 27 in 2230 and number 27 in 1947 can be two different people, so a number is
+# only ever compared within its own study. A patient in two studies carries a number of each, written after that
+# study's prefix (its study number or its protocol number): '1393_22_1394_13' = 2230 patient 22 = 1947 patient 13.
+STUDY_ID_PREFIXES = {"2230": ("2230", "1393"), "1947": ("1947", "1394"), "1806": ("1806", "CMD00304")}
+_PREFIX_STUDY = {p.upper(): s for s, prefixes in STUDY_ID_PREFIXES.items() for p in prefixes}
+
+
+def study_numbers(text) -> dict:
+    """{study: patient number} of every '<study prefix>_<number>' in an id (leading zeros dropped).
+    '1393_22_1394_13' -> {'2230': '22', '1947': '13'}; '1806_058' -> {'1806': '58'}; '58_AU' -> {}."""
+    tokens = re.findall(r"[A-Za-z0-9]+", str(text))
+    out = {}
+    for i, t in enumerate(tokens):
+        study = _PREFIX_STUDY.get(re.sub(r"^CHDR", "", t.upper()))
+        if study is None:
+            continue
+        for u in tokens[i + 1:]:
+            other = _PREFIX_STUDY.get(re.sub(r"^CHDR", "", u.upper()))
+            if other == study:                         # '2230_1393_22': both prefixes of one study
+                continue
+            if other is None and u.isdigit():
+                out.setdefault(study, u.lstrip("0") or "0")
+            break
+    return out
+
+
+def own_subject(subject, study) -> str:
+    """The patient number of `study` in an id that carries study prefixes ('1393_22_1394_13' in 2230 -> '22'), so
+    one person written both ways is one patient; any other id is returned unchanged."""
+    number = study_numbers(subject).get(str(study))
+    return subject if number is None else number
+
+
 def _subject_keys(subject: str, study: str) -> dict:
     """Ways to read a subject id: as written, or the first / last number in it (leading zeros dropped).
-    A leading study number is removed first ('1806_058' -> '058'), so it is never taken for the subject."""
+    An id with study prefixes is read by the number after the study's OWN prefix only ('1393_22_1394_13' in 2230 ->
+    22); an id that holds only another study's number gets no number at all, so it is never linked to a patient of
+    this study with the same number. A leading study number is removed first ('1806_058' -> '058')."""
     out = {"as written": subject}
+    numbers = study_numbers(subject)
+    if study in numbers:
+        out["first number"] = out["last number"] = numbers[study]
+        return out
+    if numbers:                                         # another study's number only
+        return out
     rest = re.sub(rf"^\D*{re.escape(study)}(?=\D|$)\D*", "", subject) if study else subject
     numbers = re.findall(r"\d+", rest)
     if numbers:
@@ -783,9 +897,11 @@ def harmonise(datasets: dict, ref: MetadataReference | None = None, priority=("s
         if n not in sources:
             notes += match_subjects(datasets[n], reference)
     notes += apply_patient_metadata(datasets, ref)
+    persons = ref.persons if ref is not None else {}
     for n, ds in datasets.items():
         ds.metadata_ref = ref
         md = ds.md
+        md["person"] = md["patient"].astype(str).map(lambda p: persons.get(p, p))   # one id per person
         labelled = md["site"].isin(["lesional", "non-lesional"]).any()
         # skin / blister samples of healthy volunteers: site 'healthy' (reference for lesional and non-lesional)
         if "healthy_match" not in md:
@@ -861,8 +977,13 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
         shared = _guess(sorted(set().union(*[sets[n] for n in same_file if n in sets])))
         for n, labels in sets.items():
             guess = shared if n in same_file else _guess(sorted(labels))
+            # TIMEPOINT_OVERRIDES are written per study, not per file. Use them only for a file whose labels they
+            # cover completely: a file with other codes (e.g. occ 1 / 2 / 3) is read on its own, otherwise one
+            # override ('2' = baseline in 1947) could put two of its visits on the same timepoint.
+            real = [l for l in labels if l != NO_LABEL and l.strip().lower() not in NOT_APPLICABLE]
+            covered = bool(real) and all(_override_timepoint(study, l) for l in real)
             for label in sorted(labels, key=lambda l: (l != NO_LABEL, E._natural_key(l))):
-                tp = _override_timepoint(study, label) or guess.get(label, "baseline")
+                tp = (_override_timepoint(study, label) if covered else None) or guess.get(label, "baseline")
                 rows.append({"dataset": labels_of[n], "study": study, "label in file": label,
                              "samples": counts[(n, study, label)], "timepoint": tp})
     tab = pd.DataFrame(rows)

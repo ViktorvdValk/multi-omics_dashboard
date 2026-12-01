@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+import datasets as DS
 import skin_engine as E
 
 
-DATA_ROOT = Path("/home/vovandervalk/data1/sequencing")
+DATA_ROOT = Path(os.environ.get("MULTIOMICS_DATA_ROOT", ""))
 FILTERED_SUFFIX = "_rel-abundance_filtered.tsv"
 
 # Every study maps to a LIST of Emu output folders. The faecal (FC) samples of 1947 are assumed to sit
@@ -104,7 +106,8 @@ def rank_lesions(rows: pd.DataFrame, subjects: pd.Series, site: pd.Series, study
             scores, rule = _lesion_scores(suffix.where(has_suffix), "lesion_status suffix")
     tp = (rows["timepoint"] if "timepoint" in rows else pd.Series("", index=rows.index)).astype(object).fillna("")
     lesional = site.eq("lesional")
-    key = [subjects.astype(str).values, tp.astype(str).values]
+    # object arrays: pandas 3 reads a list of two string arrays on a two-row Series as ONE key and fails
+    key = [subjects.astype(str).to_numpy(dtype=object), tp.astype(str).to_numpy(dtype=object)]
     count = lesional.astype(int).groupby(key).transform("sum")
     multi = lesional & (count > 1)
     rank = pd.Series(np.nan, index=rows.index)
@@ -112,7 +115,7 @@ def rank_lesions(rows: pd.DataFrame, subjects: pd.Series, site: pd.Series, study
     label = pd.Series("", index=rows.index, dtype=object)
     if multi.any():
         sc = scores.where(multi)
-        rank[multi] = sc[multi].groupby([subjects[multi].astype(str).values, tp[multi].astype(str).values]).rank(
+        rank[multi] = sc[multi].groupby([subjects[multi].astype(str).to_numpy(dtype=object), tp[multi].astype(str).to_numpy(dtype=object)]).rank(
             ascending=False, method="min").fillna(1)
         label[multi] = np.where(rank[multi] == 1, "most severe lesion", "less severe lesion")
         n_pat = subjects[multi].nunique()
@@ -133,6 +136,9 @@ def rank_lesions(rows: pd.DataFrame, subjects: pd.Series, site: pd.Series, study
 # Values of the metadata 'site' column that are analysed ('skin' rows are split further by
 # 'lesion_status' into lesional / non-lesional / nostril; 'gut' rows become site 'gut').
 COMPARTMENTS = {"skin", "gut"}
+# faeces / stool / gut at the start of a word (also after '_' or a digit, as in file names 'CHDR1806_FC'); a
+# plain 'fec' would also match 'affected' or 'infection'. Use on lower-case text.
+GUT_PATTERN = r"(?<![a-z])(?:gut|faec|fec(?:es|al)(?![a-z])|stool|fc(?![a-z]))"
 
 
 def find_metadata(data_root: Path, metadata_path: str | Path | None) -> Path:
@@ -230,186 +236,9 @@ def load_filtered_rank(
     return mat.div(mat.sum(axis=1), axis=0), ignored
 
 
-# --------------------------------------------------------------- BIOM input (output of split_biom.py)
-# The microbiome can also be read from BIOM files (e.g. one per study x site, made with emu_to_biom.py and
-# split_biom.py). The BIOM folder is absolute or relative to the data root (blank: <data root>/BIOM_DIR if it
-# exists, else the data root itself); every *.biom file in it and its subfolders is read.
-# A metadata sample_id is matched to a BIOM sample by the BIOM sample ID or by the Emu file the sample came from
-# (the 'source_file' that emu_to_biom.py stores), with or without folder, '.tsv' and '_rel-abundance...' suffix.
-BIOM_DIR = Path("biom")
-SOURCES = {"tsv": "filtered Emu TSVs", "biom": "BIOM files", "both": "filtered Emu TSVs + BIOM files"}
+# Position of a rank in a taxonomy (used for the Biotaviz levels)
 _RANK_POSITION = {"superkingdom": 0, "kingdom": 0, "domain": 0, "phylum": 1, "class": 2, "order": 3,
                   "family": 4, "genus": 5, "species": 6}
-_RANK_PREFIX = {"k": 0, "d": 0, "p": 1, "c": 2, "o": 3, "f": 4, "g": 5, "s": 6}
-
-
-def _strip_emu_suffix(name: str) -> str:
-    """'S01_rel-abundance_filtered.tsv' / 'S01_rel-abundance.tsv' / 'S01' -> 'S01'."""
-    return re.sub(r"_rel-abundance.*$", "", re.sub(r"\.tsv$", "", str(name).strip()))
-
-
-def _biom_sample_keys(sample_id: str, sample_md) -> set[str]:
-    keys = {sample_id, _strip_emu_suffix(sample_id)}
-    src = str((sample_md or {}).get("source_file", "") or "").strip()
-    if src:
-        src = src.replace("\\", "/")
-        name = src.rsplit("/", 1)[-1]
-        parent = src.rsplit("/", 2)[-2] if src.count("/") else ""
-        keys |= {src, name, _strip_emu_suffix(name), f"{parent}/{name}"}
-    keys |= {k.lower() for k in keys}                      # case is not used to tell samples apart
-    return {k for k in keys if k}
-
-
-_COMPARTMENT_WORDS = {"skin": "skin", "nostril": "skin", "nasal": "skin", "nose": "skin", "rnos": "skin",
-                      "gut": "gut", "faecal": "gut", "fecal": "gut", "feces": "gut", "faeces": "gut", "stool": "gut"}
-
-
-def _study_hint(text) -> str | None:
-    m = re.search(r"(?<!\d)(\d{4})(?!\d)", str(text or ""))
-    return m.group(1) if m else None
-
-
-def _compartment_hint(text) -> str | None:
-    words = re.findall(r"[a-z]+", str(text or "").lower())
-    return next((_COMPARTMENT_WORDS[w] for w in words if w in _COMPARTMENT_WORDS), None)
-
-
-def resolve_biom_dir(root: Path, biom_dir) -> Path:
-    """The BIOM folder (or one .biom file). Given: absolute, or relative to the data root (else to the working
-    folder). Blank: the 'biom' folder in the data root if there is one, else the data root itself."""
-    if biom_dir:
-        p = Path(str(biom_dir).strip().strip('"'))
-        tries = [p] if p.is_absolute() else [root / p, p]
-    else:
-        tries = [root / BIOM_DIR, root]
-    for p in tries:
-        if p.is_dir() or (p.is_file() and p.suffix.lower() == ".biom"):
-            return p
-    raise FileNotFoundError(f"BIOM folder not found; tried {', '.join(str(p) for p in tries)}")
-
-
-def read_biom_folder(biom_dir: Path) -> dict:
-    """Counts, taxonomy and sample keys of every *.biom file below biom_dir (or of one .biom file), read once per
-    load. A sample is identified by file + sample ID, so the same ID in two files (e.g. a barcode reused in
-    another study) is fine. The study and compartment of a sample come from its sample metadata ('study', 'site',
-    as written by split_biom.py) or else from the file name (e.g. emu_1806_gut.biom)."""
-    try:
-        from biom import load_table
-    except ImportError as exc:
-        raise ImportError("BIOM input needs the biom-format package: pip install biom-format h5py") from exc
-    biom_dir = Path(biom_dir)
-    if biom_dir.is_file():
-        files = [biom_dir]
-    elif biom_dir.is_dir():
-        files = sorted(biom_dir.rglob("*.biom"))
-    else:
-        raise FileNotFoundError(f"BIOM folder does not exist: {biom_dir}")
-    if not files:
-        raise FileNotFoundError(f"No *.biom files found in {biom_dir} or its subfolders")
-
-    counts: dict[str, pd.Series] = {}
-    info: dict[str, dict] = {}
-    taxonomy: dict[str, list[str]] = {}
-    keys: dict[str, set[str]] = {}
-    for path in files:
-        try:
-            table = load_table(str(path))
-        except Exception as exc:
-            raise ValueError(f"cannot read BIOM file {path}: {exc}") from exc
-        df = table.to_dataframe(dense=True)
-        df.index = df.index.astype(str)
-        df.columns = df.columns.astype(str)
-        for oid, m in zip(df.index, table.metadata(axis="observation") or [None] * len(df)):
-            lineage = (m or {}).get("taxonomy")
-            if isinstance(lineage, str):
-                lineage = [t.strip() for t in lineage.split(";")]
-            if lineage is not None:
-                taxonomy.setdefault(oid, [str(t) for t in lineage])
-        file_study, file_comp = _study_hint(path.stem), _compartment_hint(path.stem)
-        for sid, m in zip(df.columns, table.metadata(axis="sample") or [None] * df.shape[1]):
-            uid = f"{path}::{sid}"
-            counts[uid] = df[sid]
-            info[uid] = {"sid": sid, "file": path,
-                         "study": _study_hint((m or {}).get("study")) or file_study,
-                         "compartment": _compartment_hint((m or {}).get("site")) or file_comp}
-            for k in _biom_sample_keys(sid, m):
-                keys.setdefault(k, set()).add(uid)
-    return {"dir": biom_dir, "files": files, "counts": counts, "info": info, "taxonomy": taxonomy, "keys": keys}
-
-
-def _biom_taxon(oid: str, lineage: list[str] | None, rank: str) -> str | None:
-    """Name of a BIOM feature at `rank` (None for unassigned reads)."""
-    if oid.strip().lower() == "unassigned" or (lineage and lineage[0].strip().lower() == "unassigned"):
-        return None
-    if not lineage:
-        return oid if rank == "species" else "Unclassified"
-    want = _RANK_POSITION[rank]
-    prefixed = [t for t in lineage if re.match(r"^[a-z]__", t.strip())]
-    if prefixed:
-        hit = [t for t in prefixed if _RANK_PREFIX.get(t.strip()[0]) == want]
-        name = hit[0].strip()[3:] if hit else ""
-    else:
-        name = lineage[want].strip() if want < len(lineage) else ""
-    return name if name and name.lower() not in ("nan", "none") else "Unclassified"
-
-
-def load_biom_rank(biom: dict, rank: str, samples, study: str
-                   ) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
-    """Samples x taxa relative abundance of the metadata samples found in the BIOM files (index = metadata
-    sample_id); every taxon in the BIOM file is used. `samples`: {metadata sample_id: site} (or a set of ids).
-    Only BIOM samples of this study and of the sample's compartment (skin / gut) are candidates when the BIOM
-    file says which (sample metadata or file name). Returns (matrix, {metadata sample: BIOM sample}, notes)."""
-    if rank not in _RANK_POSITION:
-        raise ValueError(f"Rank {rank!r} cannot be read from BIOM taxonomy; use one of {sorted(_RANK_POSITION)}")
-    sites = samples if isinstance(samples, dict) else {s: None for s in samples}
-    columns: dict[str, pd.Series] = {}
-    used: dict[str, str] = {}
-    ambiguous, empty = [], []
-    n_unclassified = 0
-    for sample in sorted(sites):
-        name = Path(str(sample).replace("\\", "/")).name
-        hits = set()
-        for k in (sample, _strip_emu_suffix(name), str(sample).lower(), _strip_emu_suffix(name).lower()):
-            hits = biom["keys"].get(k, set())
-            if hits:
-                break
-        comp = None if sites[sample] is None else ("gut" if sites[sample] == "gut" else "skin")
-        hits = {h for h in hits if biom["info"][h]["study"] in (None, study)
-                and (comp is None or biom["info"][h]["compartment"] in (None, comp))}
-        if not hits:
-            continue
-        if len(hits) > 1:
-            ambiguous.append(f"{sample} ({', '.join(sorted(Path(biom['info'][h]['file']).name for h in hits))})")
-            continue
-        uid = next(iter(hits))
-        if uid in used.values():
-            raise ValueError(f"[{study}] BIOM sample {biom['info'][uid]['sid']!r} matches more than one metadata "
-                             f"sample_id ({[s for s, b in used.items() if b == uid] + [sample]})")
-        col = biom["counts"][uid]
-        col = col[col > 0]
-        pairs = [(_biom_taxon(o, biom["taxonomy"].get(o), rank), v) for o, v in col.items()]
-        pairs = [(t, v) for t, v in pairs if t is not None]
-        if not pairs:
-            empty.append(sample)
-            continue
-        by_taxon = pd.Series([v for _, v in pairs], index=[t for t, _ in pairs], dtype=float).groupby(level=0).sum()
-        n_unclassified += int(set(by_taxon.index) == {"Unclassified"})
-        columns[sample] = by_taxon
-        used[sample] = uid
-    notes = []
-    if ambiguous:
-        notes.append(f"[{study}] {len(ambiguous)} metadata sample(s) match a sample in more than one BIOM file of this "
-                     f"study and site and were skipped: {ambiguous[:5]}")
-    if empty:
-        notes.append(f"[{study}] {len(empty)} BIOM sample(s) without assigned reads skipped: {empty[:10]}")
-    if columns and n_unclassified == len(columns):
-        notes.append(f"[{study}] every BIOM sample is 'Unclassified' at rank '{rank}': the BIOM taxonomy has no "
-                     f"{rank} level (made with emu_to_biom.py --rank above {rank}?)")
-    if not columns:
-        return pd.DataFrame(), used, notes
-    mat = pd.DataFrame(columns).fillna(0.0).T
-    mat.index.name = "sample"
-    return mat.div(mat.sum(axis=1), axis=0), used, notes
 
 
 # --------------------------------------------------------------- Biotaviz tables (V2: files on the data drive)
@@ -447,13 +276,19 @@ def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.Dat
     header = raw.iloc[h].astype(str).str.strip().tolist()
     body = raw.iloc[h + 1:].reset_index(drop=True)
     body = body[body.iloc[:, 0].astype(str).str.match(_BIOTAVIZ_ID) & body.iloc[:, 1].notna()]
-    samples = [c for c in header[2:] if c and c.lower() not in ("nan", "none")]
-    cols = list(range(2, 2 + len(samples)))
+    # keep every sample name together with its own column position: an empty header cell between samples
+    # (a spacer or note column) must not shift the read counts onto the wrong sample
+    named = [(j, c) for j, c in enumerate(header) if j >= 2 and c and c.lower() not in ("nan", "none")]
+    cols, samples = [j for j, _ in named], [c for _, c in named]
     parsed = body.iloc[:, 1].astype(str).str.extract(_BIOTAVIZ_NAME)
     level, name = parsed[0].str.strip().str.lower(), parsed[1].str.strip()
     values = body.iloc[:, cols].apply(lambda c: pd.to_numeric(c.astype(str).str.replace(",", ".", regex=False),
                                                               errors="coerce")).fillna(0.0)
     values.columns = samples
+    twice = pd.Index(samples).duplicated()
+    if twice.any():                                   # same sample twice: the first column is used (also for the root)
+        notes.append(f"{label}: sample column(s) appear twice, the first is used: {list(pd.Index(samples)[twice][:8])}")
+        values = values.loc[:, ~twice]
     depth = body.iloc[:, 0].astype(str).str.strip().str.rstrip(".").str.count(r"\.")
     root = values[(depth == 0).values].sum(axis=0)
     if not (root > 0).any():
@@ -470,77 +305,8 @@ def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.Dat
     if len(empty):
         notes.append(f"{label}: {len(empty)} sample column(s) without reads skipped: {list(empty[:8])}")
     mat = mat.loc[root.index[root > 0]]
-    dup = pd.Index(mat.index).duplicated()
-    if dup.any():
-        notes.append(f"{label}: sample column(s) appear twice, the first is used: {list(mat.index[dup][:8])}")
-        mat = mat[~dup]
     mat.index = mat.index.astype(str).str.strip()
     return mat.div(root.loc[mat.index], axis=0), notes
-
-
-def read_biom_file(path, rank: str) -> tuple[pd.DataFrame, list[str]]:
-    """One .biom file -> samples x taxa relative abundance at `rank` (sample = the BIOM sample ID)."""
-    biom = read_biom_folder(Path(path))
-    cols = {}
-    for uid, col in biom["counts"].items():
-        col = col[col > 0]
-        pairs = [(_biom_taxon(o, biom["taxonomy"].get(o), rank), v) for o, v in col.items()]
-        pairs = [(t, v) for t, v in pairs if t is not None]
-        if pairs:
-            cols[biom["info"][uid]["sid"]] = pd.Series([v for _, v in pairs], index=[t for t, _ in pairs]).groupby(level=0).sum()
-    if not cols:
-        return pd.DataFrame(), [f"{Path(path).name}: no sample with assigned reads"]
-    mat = pd.DataFrame(cols).fillna(0.0).T
-    return mat.div(mat.sum(axis=1), axis=0), []
-
-
-def _recover_from_reference(missing: set, study: str, info_file: str, ref_path) -> tuple[list, list]:
-    """For microbiome samples that are in the data file but have no metadata row, recover their
-    group / site / lesion / stage / subject / timepoint from the clinical reference
-    (meta_data_all_complete.csv). Returns (list of metadata dicts, notes). Only samples actually
-    present in the data are recovered, and only when the reference has them."""
-    if ref_path is None:
-        return [], []
-    try:
-        ref = pd.read_csv(ref_path, dtype=str)
-    except Exception as exc:
-        return [], [f"[microbiome] reference {Path(ref_path).name} could not be read ({exc})"]
-    ref.columns = [re.sub(r"[\s\-]+", "_", str(c).strip().lower()) for c in ref.columns]
-    if "sample_id" not in ref or ref.empty:
-        return [], []
-    by_id = {}
-    for _, r in ref.iterrows():
-        sid = str(r.get("sample_id", "")).strip().lower()
-        if sid:
-            by_id.setdefault(sid, r)
-    rows, notes = [], []
-    for s in sorted(missing, key=lambda x: x.lower()):
-        r = by_id.get(s.lower())
-        if r is None:
-            continue
-        st = str(r.get("study", "")).strip()
-        if st and st != study:                     # only this study's own samples
-            continue
-        site = str(r.get("site", "")).strip().lower()
-        rows.append({
-            "sample_id": s.upper(), "study": study,
-            "subject": str(r.get("subject", "")).strip().replace(study + "_", ""),
-            "group": str(r.get("group", "")).strip(),
-            "site": site if site in ("skin", "gut", "blister", "plasma") else "skin",
-            "lesion_status": str(r.get("lesion_status", "")).strip(),
-            "timepoint": str(r.get("timepoint", "")).strip(),
-            "stage": str(r.get("stage", "")).strip(),
-            "global_severity": str(r.get("global_severity", "")).strip(),
-            "local_severity": str(r.get("local_severity", "")).strip(),
-            "region_location": str(r.get("region_location", "") or r.get("region", "")).strip(),
-            "batch": str(r.get("batch", "")).strip(),
-            "_file": str(info_file) + " (reference)", "_recovered": "reference",
-        })
-    if rows:
-        notes.append(f"{len(rows)} sample(s) missing from the metadata were recovered from the clinical "
-                     f"reference {Path(ref_path).name}: {', '.join(r['sample_id'] for r in rows[:6])}"
-                     + (" ..." if len(rows) > 6 else ""))
-    return rows, notes
 
 
 def assemble_microbiome(tables: list, metadata_file
@@ -569,7 +335,7 @@ def assemble_microbiome(tables: list, metadata_file
     other = hint.str.contains(r"blister|plasma|serum|blood")          # energy rows are never skin or gut
     comp = np.where(other, "",
                     np.where(comp.isin(COMPARTMENTS), comp,
-                             np.where(hint.str.contains(r"faec|fec|stool|gut|\bfc\b"), "gut",
+                             np.where(hint.str.contains(GUT_PATTERN), "gut",
                                       np.where(hint.str.contains(r"skin|swab|nasal|nostril|lesion"), "skin", ""))))
     raw_site = metadata_source["site"].copy()
     metadata_source["site"] = comp
@@ -606,7 +372,8 @@ def assemble_microbiome(tables: list, metadata_file
                                                  metadata_source.at[i, "study"], metadata_source.at[i, "site"]))
     # (Recovery of data-file samples missing from the metadata is done in load_bundle_drive,
     # before the combined metadata file is written, so the file and the loaded data agree.)
-    parts, origin = [], {}
+    # a sample is identified by study + sample_id: the same id (e.g. a barcode) may be used in two studies
+    parts, origin, seen = [], {}, {}
     for mat, info in tables:
         rename, unknown = {}, []
         for sample in mat.index:
@@ -643,19 +410,21 @@ def assemble_microbiome(tables: list, metadata_file
                 flags.append({"kind": "microbiome sample", "study": study, "item": sid, "field": "site",
                               "used": c, "values": f"metadata {c}; file name suggests {info['compartment']}",
                               "files": info["file"], "rule": "the metadata site is used"})
-            if sid in origin:
+            if (study, sid) in seen:
+                first = seen[(study, sid)]
                 flags.append({"kind": "microbiome sample", "study": study, "item": sid, "field": "file",
-                              "used": origin[sid], "values": f"{origin[sid]}; {info['file']}",
-                              "files": f"{origin[sid]}; {info['file']}", "rule": "in two files: the first is used"})
+                              "used": first, "values": f"{first}; {info['file']}",
+                              "files": f"{first}; {info['file']}", "rule": "in two files: the first is used"})
                 continue
-            rename[sample] = sid
-            origin[sid] = info["file"]
+            rename[sample] = (study, sid)
+            seen[(study, sid)] = info["file"]
+            origin.setdefault(sid, info["file"])
         if unknown:
             notes.append(f"{info['file']}: {len(unknown)} sample(s) are not a skin or gut sample_id of the metadata "
                          f"and were not used, e.g. {list(unknown[:6])}")
         if rename:
             keep = mat.loc[list(rename)]
-            keep.index = [rename[s] for s in keep.index]
+            keep.index = pd.MultiIndex.from_tuples([rename[s] for s in keep.index], names=["study", "sample"])
             parts.append(keep)
     if not parts:
         some = sorted(all_samples)[:4]
@@ -664,21 +433,20 @@ def assemble_microbiome(tables: list, metadata_file
                          f"a skin or gut row in the metadata used (sample_ids there e.g. {ids}). Check that the "
                          f"study's metadata folder has the metadata of these samples.")
     combined = pd.concat(parts, axis=0).fillna(0.0)
-    meta_ids = metadata_source[metadata_source["sample_id"].ne("") & metadata_source["site"].isin(COMPARTMENTS)]
-    study_of = dict(zip(meta_ids["sample_id"], meta_ids["study"]))
     metadata_source = metadata_source.apply(E.blank_to_nan)          # blanks -> missing, as read_csv gives
-    studies = sorted({study_of[s] for s in combined.index})
+    studies = sorted(set(combined.index.get_level_values("study")))
     matrices, frames = [], []
     for study in studies:
         md, study_notes = standardize_study_metadata(metadata_source, study)
         notes.extend(study_notes)
-        has = md["sample"].isin(combined.index)
+        of_study = combined.xs(study, level="study")                 # this study's samples only
+        has = md["sample"].isin(of_study.index)
         if (~has).any():
             miss = md.loc[~has]
             notes.append(f"[{study}] {int((~has).sum())} metadata sample(s) have no microbiome data in the loaded files "
                          f"(by site: {miss['site'].value_counts().to_dict()}); e.g. {miss['sample'].tolist()[:8]}")
         md = md.loc[has]
-        m = combined.loc[md["sample"].tolist()]
+        m = of_study.loc[md["sample"].tolist()]
         m.index = md.index
         matrices.append(m)
         frames.append(md)
@@ -702,6 +470,17 @@ def standardize_study_metadata(
     if rows.empty:
         raise ValueError(f"No skin or gut metadata rows found for study {study}")
 
+    # a skin row without a lesion status cannot be placed (lesional / non-lesional / nostril): leave that row out
+    # with a note, instead of stopping the whole study
+    pre_notes = []
+    no_status = compartment.eq("skin") & rows["lesion_status"].fillna("").astype(str).str.strip().eq("")
+    if no_status.any():
+        pre_notes.append(f"[{study}] {int(no_status.sum())} skin row(s) of the metadata have no lesion_status and are "
+                         f"not used, e.g. {rows.loc[no_status, 'sample_id'].astype(str).tolist()[:6]}")
+        rows, compartment = rows[~no_status], compartment[~no_status]
+        if rows.empty:
+            raise ValueError(f"No skin or gut metadata rows with a lesion status for study {study}")
+
     rows["sample_id"] = rows["sample_id"].astype(str).str.strip()
     if rows["sample_id"].duplicated().any():
         duplicates = rows.loc[
@@ -714,6 +493,7 @@ def standardize_study_metadata(
 
     subjects = rows["subject"].fillna("").astype(str).str.strip()
     subjects = subjects.where(subjects.ne(""), rows["sample_id"])
+    subjects = subjects.map(lambda s: DS.own_subject(s, study))    # '1393_22_1394_13' in 2230 -> '22' (one patient)
 
     raw_groups = rows["group"].fillna("").astype(str).str.strip()
 
@@ -751,7 +531,7 @@ def standardize_study_metadata(
     # another timepoint. Healthy volunteers: 0.
     tp_raw = rows["timepoint"] if "timepoint" in rows else pd.Series("", index=rows.index)
     tp_key = tp_raw.astype(object).where(tp_raw.notna(), "").astype(str).str.strip()
-    by_visit = global_score.groupby([subjects.values, tp_key.values])
+    by_visit = global_score.groupby([subjects.to_numpy(dtype=object), tp_key.to_numpy(dtype=object)])
     lo, hi = by_visit.transform("min"), by_visit.transform("max")
     visit_score = global_score.where(global_score.notna(), hi.where(np.isclose(lo, hi)))
     visit_score = visit_score.mask(groups.str.lower().isin(E.HEALTHY_LABELS), 0.0)
@@ -784,23 +564,16 @@ def standardize_study_metadata(
         "global_severity": visit_score,
     })
 
-    return E.standardize_metadata(standard, study)
+    md, notes = E.standardize_metadata(standard, study)
+    return md, pre_notes + lesion_notes + notes
 
 
 def load_studies(
     rank: str = "species",
     data_root: str | Path = DATA_ROOT,
     metadata_path: str | Path | None = None,
-    source: str = "tsv",
-    biom_dir: str | Path | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
-    """Return (relative-abundance matrix, standardized metadata, notes).
-
-    source: 'tsv' (filtered Emu TSVs, as before), 'biom' (BIOM files below biom_dir, default
-    <data_root>/BIOM_DIR) or 'both' (TSVs first; BIOM files add the samples without a TSV)."""
-    source = (source or "tsv").strip().lower()
-    if source not in SOURCES:
-        raise ValueError(f"source must be one of {list(SOURCES)}, not {source!r}")
+    """Return (relative-abundance matrix, standardized metadata, notes) from the filtered Emu TSVs."""
     root = Path(data_root)
     metadata_file = find_metadata(root, metadata_path)
     metadata_source = pd.read_csv(metadata_file, dtype=str)
@@ -822,60 +595,20 @@ def load_studies(
     metadata_frames = []
     notes = []
 
-    biom = None
-    if source != "tsv":
-        bdir = resolve_biom_dir(root, biom_dir)
-        biom = read_biom_folder(bdir)
-        notes.append(f"Microbiome read from {SOURCES[source]}: {len(biom['files'])} BIOM file(s) with "
-                     f"{len(biom['counts'])} sample(s) in {bdir}")
-    biom_used: set[str] = set()
-    wanted = {"tsv": "filtered TSV", "biom": "BIOM sample", "both": "filtered TSV or BIOM sample"}[source]
-
     for study, relative_dirs in STUDIES.items():
         results_dirs = [root / relative_dir for relative_dir in relative_dirs]
         md, study_notes = standardize_study_metadata(metadata_source, study)
         notes.extend(study_notes)
-        mat = None
-        if source in ("tsv", "both"):
-            try:
-                mat, ignored = load_filtered_rank(
-                    results_dirs,
-                    rank,
-                    set(md["sample"]),
-                    known_samples,
-                )
-                if ignored:
-                    notes.append(
-                        f"[{study}] Ignored {ignored} TSV(s) not present in the metadata"
-                    )
-            except FileNotFoundError as exc:
-                if source == "tsv":
-                    raise
-                notes.append(f"[{study}] filtered TSVs not used: {exc}")
-
-        if biom is not None:
-            bmat, used, biom_notes = load_biom_rank(biom, rank, dict(zip(md["sample"], md["site"])), study)
-            notes.extend(biom_notes)
-            biom_used |= set(used.values())
-            if mat is None or source == "biom":
-                mat = bmat
-            elif len(bmat):
-                both = mat.index.intersection(bmat.index)
-                extra = bmat.index.difference(mat.index)
-                if len(both):
-                    cols = mat.columns.union(bmat.columns)
-                    diff = (mat.loc[both].reindex(columns=cols, fill_value=0.0)
-                            - bmat.loc[both].reindex(columns=cols, fill_value=0.0)).abs().to_numpy().max()
-                    notes.append(f"[{study}] {len(both)} sample(s) are in both the filtered TSVs and the BIOM "
-                                 f"files: the TSV is used (largest difference in relative abundance: {diff:.4f})")
-                if len(extra):
-                    mat = pd.concat([mat, bmat.loc[extra]], axis=0).fillna(0.0)
-                    notes.append(f"[{study}] {len(extra)} sample(s) without a filtered TSV were read from the "
-                                 f"BIOM files")
-
-        if mat is None or mat.empty:
-            notes.append(f"[{study}] no {wanted} matched the metadata; study skipped")
-            continue
+        mat, ignored = load_filtered_rank(
+            results_dirs,
+            rank,
+            set(md["sample"]),
+            known_samples,
+        )
+        if ignored:
+            notes.append(
+                f"[{study}] Ignored {ignored} TSV(s) not present in the metadata"
+            )
 
         has_output = md["sample"].isin(mat.index)
         if (~has_output).any():
@@ -883,7 +616,7 @@ def load_studies(
             by_site = missing_md["site"].value_counts().to_dict()
             examples = missing_md["sample"].tolist()[:10]
             notes.append(
-                f"[{study}] {int((~has_output).sum())} sample(s) had no matching {wanted} "
+                f"[{study}] {int((~has_output).sum())} sample(s) had no matching filtered TSV "
                 f"(by site: {by_site}); examples: {examples}"
             )
 
@@ -893,23 +626,6 @@ def load_studies(
 
         matrices.append(mat)
         metadata_frames.append(md)
-
-    if biom is not None:
-        unused = sorted(set(biom["counts"]) - biom_used)
-        if unused:
-            ex = [f"{biom['info'][u]['sid']} ({Path(biom['info'][u]['file']).name})" for u in unused[:8]]
-            notes.append(f"{len(unused)} BIOM sample(s) did not match a skin or gut sample_id of studies "
-                         f"{', '.join(STUDIES)} in the metadata and were not used; examples: {ex}")
-    if not matrices:
-        msg = f"No {wanted} matched the metadata for any study"
-        if biom is not None:
-            meta_ids = metadata_source.loc[metadata_source["site"].fillna("").str.strip().str.lower().isin(COMPARTMENTS),
-                                           "sample_id"].dropna().astype(str).tolist()[:5]
-            ex = [f"{i['sid']} (source_file keys e.g. {sorted(k for k, v in biom['keys'].items() if u in v)[:3]})"
-                  for u, i in list(biom["info"].items())[:3]]
-            msg += (f". BIOM samples look like {ex}; metadata sample_ids look like {meta_ids}. A metadata sample_id "
-                    f"must equal a BIOM sample ID or the Emu file name it came from.")
-        raise FileNotFoundError(msg)
 
     combined_mat = pd.concat(matrices, axis=0).fillna(0.0)
     combined_mat = combined_mat.div(combined_mat.sum(axis=1), axis=0)
@@ -924,18 +640,12 @@ def main() -> None:
     parser.add_argument("--rank", default="species")
     parser.add_argument("--data-root", default=str(DATA_ROOT))
     parser.add_argument("--metadata", default=None)
-    parser.add_argument("--source", default="tsv", choices=list(SOURCES),
-                        help="tsv (filtered Emu TSVs), biom (BIOM files) or both")
-    parser.add_argument("--biom-dir", default=None,
-                        help=f"folder with *.biom files (default: <data-root>/{BIOM_DIR})")
     args = parser.parse_args()
 
     mat, md, notes = load_studies(
         rank=args.rank,
         data_root=args.data_root,
         metadata_path=args.metadata,
-        source=args.source,
-        biom_dir=args.biom_dir,
     )
 
     print(f"\nLoaded {len(md)} samples and {mat.shape[1]} taxa.")
@@ -951,9 +661,6 @@ def main() -> None:
     print(f"\nLoaded healthy samples: {len(healthy)}")
     print(healthy.groupby(["study", "site"]).size().to_string())
 
-    healthy_1806 = md[(md["study"] == "1806") & (md["group"] == "healthy")]
-    print("Loaded healthy 1806 samples:", len(healthy_1806))
-    print(healthy_1806["sample"].tolist())
     for note in notes:
         print(f"NOTE: {note}")
 

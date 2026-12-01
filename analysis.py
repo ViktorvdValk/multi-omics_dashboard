@@ -133,6 +133,7 @@ def run_abundance_analysis(md, values, mat, S, factor="severity", levels_all=Non
     if factor != "timepoint" and S.timepoint_mode == "separate" and E.timeless_healthy(fm).any() \
             and fm.loc[~E.timeless_healthy(fm), "timepoint"].nunique() > 1:
         notes.append("Healthy volunteers sampled at one timepoint only are the reference at every timepoint.")
+    notes += E.pooled_person_notes(fm, S, factor)
     blocks = E.make_blocks(md, S, factor)
     seeds = itertools.count(S.seed)
     frames = []
@@ -277,7 +278,8 @@ def _ls_association(Y, meta, block, S, seeds, min_n=5):
         cov = E.cov_dummies(ms, covs)
         blocks = ms[block.perm_block].values if block.perm_block in covs else None
         R, rx = rankdata(Ys, axis=0), rankdata(x)
-        r = E.perm_test(R, rx, None, cov, "free", None, blocks, S.n_perm, next(seeds), "feat")
+        scheme, strata = E.unit_scheme(ms, False)                   # a person in two studies moves as one
+        r = E.perm_test(R, rx, None, cov, scheme, strata, blocks, S.n_perm, next(seeds), "feat")
         Rc, xc = R - R.mean(0), rx - rx.mean()
         with np.errstate(divide="ignore", invalid="ignore"):
             rho = (Rc.T @ xc) / (np.sqrt((Rc ** 2).sum(0)) * np.sqrt((xc ** 2).sum()))
@@ -389,8 +391,9 @@ def run_local_severity_analysis(md, values, mat, S, kind, derived=None, pseudo=N
                 covs = [c for c in block.cov_candidates if c in meta.columns and meta[c].fillna("n/a").nunique() > 1]
                 pb = meta[block.perm_block].values if block.perm_block in covs else None
                 if len(meta) >= 5:
+                    scheme, strata = E.unit_scheme(meta, False)
                     for metric, D in dists.items():
-                        r = E.perm_test(D, x, None, E.cov_dummies(meta, covs), "free", None, pb, S.n_perm,
+                        r = E.perm_test(D, x, None, E.cov_dummies(meta, covs), scheme, strata, pb, S.n_perm,
                                         next(seeds), "dist")
                         out["beta"].append(dict(test="PERMANOVA", kind="local_between", metric=metric,
                                                 stratum=LS_BETWEEN, contrast="local severity (per unit)", lo=None,

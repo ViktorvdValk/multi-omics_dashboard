@@ -29,6 +29,20 @@ DEFAULT_STUDY = "1806"          # used when a file has no study column
 SKIN_SITES = ("lesional", "non-lesional")
 SITE_TITLES = {"blister-unlabelled": "blister (patient, no site label)"}
 
+# THE list of metabolites: a column only becomes an energy feature when its name matches one of these.
+# Anything else that is numeric (Age, Weight, Dilution, Run order, ...) is NOT analysed. discovery.py
+# recognises energy files on the drive with the same list. Add a new metabolite here (and in the README,
+# "Input files").
+METABOLITES = ("succinate", "fumarate", "malate", "isocitrate", "citrate")
+
+
+def is_metabolite(name) -> bool:
+    """Case-insensitive, ignoring spaces / - / _ and a unit in brackets: 'Succinate (µM)', 'iso-citrate'
+    and 'ISOCITRATE' are all isocitrate / succinate. Used as datasets.tidy_table's feature_filter."""
+    s = re.sub(r"\s*\([^)]*\)\s*", " ", str(name))          # drop a unit in brackets
+    s = re.sub(r"[\s\-_]+", "", s).lower()
+    return s in METABOLITES
+
 
 def _has_site_column(raw: pd.DataFrame) -> bool:
     return any(re.sub(r"[\s\-]+", "_", str(c).strip().lower()) in DS.COLUMN_ALIASES["site"] for c in raw.columns)
@@ -95,7 +109,7 @@ def energy_dataset(tables: dict, notes_in=()) -> DS.Dataset:
             flat.append((specimen, df, study))
     for specimen, raw, study in flat:
         tidy, n = DS.tidy_table(raw, FEATURE_ALIASES, "energy", default_study=study or DEFAULT_STUDY,
-                                default_site=specimen)
+                                default_site=specimen, feature_filter=is_metabolite)
         notes += n
         if specimen == "blister":
             if not _has_site_column(raw):

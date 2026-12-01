@@ -67,6 +67,15 @@ def _colour_picker(views, spaces, meta):
                                       if kind == "feature" else "Index", names, key=f"int_cname_{source}_{kind}")
 
 
+def _circular_warnings(tab):
+    """A warning for every tested space whose colour variable comes from the space's own data."""
+    if "warning" not in tab:
+        return
+    for _, r in tab[tab["warning"].astype(str).ne("")].iterrows():
+        st.warning(f"Circular test for **{r['space']}**: {r['warning']}. Its p-value does not show an association "
+                   f"with something outside this space; colour by a metadata variable or by another modality instead.")
+
+
 def _default(names, wanted, n):
     picked = [next((x for x in names if w in x), None) for w in wanted]
     picked = [p for p in dict.fromkeys(picked) if p]
@@ -88,6 +97,7 @@ def render():
     meta = I.units_meta(views)
     spaces = {n: I.view_distance(v, metric) for n, v in views.items()}
     saved = st.session_state.setdefault("combined_spaces", {})
+    parts_of = lambda s: saved[s]["parts"] if s in saved else [s]        # the views a space is built from
     skipped = []
     for name, spec in saved.items():
         parts = {p: spaces[p] for p in spec["parts"] if p in views}
@@ -139,8 +149,8 @@ def render():
             st.caption("Hollow grey markers: the unit has no value for the colour variable (modality not measured).")
             if st.button("Test", type="primary", key="int_test",
                          help="Does the colour variable explain each space, and do the spaces agree with each other?"):
-                rows = [{"space": n, "variable": label, **I.association(D, colour, meta, within, n_perm)}
-                        for n, D in sel.items()]
+                rows = [{"space": n, "variable": label, **I.association(D, colour, meta, within, n_perm),
+                         "warning": I.circular_test(spec, n, parts_of)} for n, D in sel.items()]
                 pairs = []
                 for a, b in itertools.combinations(chosen, 2):
                     pr = I.protest(sel[a], sel[b], meta, k, n_perm, within)
@@ -159,6 +169,7 @@ def render():
             if res and res["key"] == (state, tuple(chosen)):
                 st.markdown(f"**Does *{label}* explain each space?** (distance-based regression, R² = share of variance)")
                 C.table(res["assoc"])
+                _circular_warnings(res["assoc"])
                 st.caption("'within patient': the variable changes between a patient's timepoints, so it is tested "
                            "on those changes (patients with one timepoint add nothing). 'whole patients': the "
                            "variable is fixed per patient and all timepoints of a patient are kept together.")
@@ -220,4 +231,7 @@ def render():
                                                    "res": I.association(D, colour, meta, within, n_perm)}
         res = st.session_state.get("int_comb_result")
         if res and res["key"] == (state, tuple(parts), need):
-            C.table(pd.DataFrame([{"space": name, "variable": label, **res["res"]}]))
+            warning = I.circular_test(spec, name, lambda s: list(parts) if s == name else parts_of(s))
+            tab = pd.DataFrame([{"space": name, "variable": label, **res["res"], "warning": warning}])
+            C.table(tab)
+            _circular_warnings(tab)

@@ -29,7 +29,7 @@ CHDR1806_SKINERGY_PSORIASIS/
 ```
 
 - **Every data file is listed** (Excel: every sheet), with the modality recognised from its **content**:
-  a Biotaviz tree (`#class`, `class id`, rows `phylum - Bacillota` ...) or a `.biom` file = microbiome;
+  a Biotaviz tree (`#class`, `class id`, rows `phylum - Bacillota` ...) = microbiome;
   succinate / fumarate / malate / isocitrate columns = energy metabolism; a ceramide column or ceramide
   names (`Cer[NS]`, `Cer 34:1;O2` ...) = ceramides. The folder name is not used, so the modality folders
   can have any name. Change the modality or part in the list if it is wrong; "skip" files are not loaded.
@@ -41,11 +41,13 @@ CHDR1806_SKINERGY_PSORIASIS/
   divided by the root total, and the reads of the root not assigned at that rank become "Unclassified".
 - **Nothing is loaded until you click Load.** Loaded files stay loaded when you switch pages; changing
   a file on the drive (or the rank, modality or part) reloads after the next click / **Rescan**.
-- **Metadata of the loaded files.** When you click Load, the metadata files that belong to the loaded data
-  files are combined into one table (`combined_metadata.csv`, downloadable; removed again when nothing is
-  loaded): every metadata file of their own study folders, plus a metadata file in another study folder
-  that holds sample ids of a loaded file (e.g. a shared sequencing run). Data setup > "Metadata files"
-  shows which files are used, per data file. Rows are combined on `study + sample_id` (`LCAB_ID` also
+- **Metadata of the loaded files.** Every data file has its own metadata file. When you click Load, the one
+  metadata file of every loaded data file is picked: a file that holds sample ids of the data file wins over
+  one that holds none; among those, the most similar name (study number, skin / gut / blister / plasma,
+  version V1 / V2) wins. Data setup > "Metadata files" shows the file picked per data file and how many of
+  its sample ids it holds. Only these files are used: no other metadata (reference table, mapping table) is
+  looked for. The picked files are combined into one table, kept in memory only (downloadable as CSV on Data
+  setup; no file is written). Rows are combined on `study + sample_id` (`LCAB_ID` also
   counts as sample id; rows without a sample id: study + subject + site + lesion status + timepoint). A
   file can add rows and fill blanks of another file. Where files disagree on a value, **the file in the
   study's own CHDR folder wins** (if those files agree among themselves); otherwise the value is left
@@ -66,8 +68,8 @@ CHDR1806_SKINERGY_PSORIASIS/
   patient, global severity that differs within one visit, patient ids linked across files, microbiome
   samples whose study folder or file name contradicts the metadata, and samples in two files (the first
   file is used).
-- Files that need extra packages: `.xls` needs `xlrd`, `.biom` needs `biom-format`. Emu per-sample TSV
-  folders are not listed; use manual loading for those.
+- Files that need extra packages: `.xls` needs `xlrd`. Emu per-sample TSV folders are not listed; use manual
+  loading for those.
 
 Default paths can be set in `views/data_setup.py` (`DEFAULTS`) or with the environment variables
 `MULTIOMICS_DATA_ROOT`, `MULTIOMICS_METADATA` (the metadata file; `MULTIOMICS_CLINICAL` still works),
@@ -77,13 +79,19 @@ Default paths can be set in `views/data_setup.py` (`DEFAULTS`) or with the envir
 
 | Modality | Source |
 |---|---|
-| Metadata (all modalities) | Drive: all files in the `metadata/` folders, combined (see above). Manual: ONE metadata file, `meta_data_all_complete.csv` (blank: the one in the sequencing folder) |
-| Skin and gut microbiome | Drive: Biotaviz Excel / text files or `.biom` files. Manual: filtered Emu tables plus `meta_data_all3_new.csv`; or BIOM files (see below) |
+| Metadata (all modalities) | Drive: the metadata file of every loaded data file (one per data file, in the `metadata/` folders), combined (see above). Manual: ONE metadata file, `meta_data_all_complete.csv` (blank: the one in the sequencing folder); an uploaded file is deleted again after loading |
+| Skin and gut microbiome | Drive: Biotaviz Excel / text files. Manual: filtered Emu tables plus `meta_data_all3_new.csv` |
 | Ceramides | Long table (`study, subject, occ, location, ceramide, value`) or wide (one column per ceramide) |
 | Energy metabolism (1806) | Blister fluid and plasma: `LCAB_ID, Subj_ID, Sampling_time, Succinate, Fumarate, Malate, Isocitrate`. Drive: the site from the metadata `sample source` (by `LCAB_ID`). Manual: the blister file has `Site` (lesional / non-lesional) |
 
 Text files may be tab-, semicolon- or comma-separated, with decimal commas or points; Excel also works.
 Column names are matched through the alias list in `datasets.py` (`COLUMN_ALIASES`).
+
+Energy metabolism files: **only the metabolites in `energy_loader.METABOLITES`
+(succinate, fumarate, malate, isocitrate, citrate) become features.** Other numeric columns (e.g. `Age`,
+`Weight`, `Dilution`, `Run order`) are not analysed and are listed in the loading notes. The names are
+matched case-insensitively, ignoring spaces, `-`, `_` and a unit in brackets. To add a metabolite, add its
+name to `METABOLITES` in `energy_loader.py`.
 
 ## Metadata: the single source for every dataset
 
@@ -107,29 +115,6 @@ mapping of the microbiome timepoint labels (same file); labels no microbiome sam
 timepoint table as "Metadata file". Data setup > "Check every sample against the metadata file" shows,
 for every sample, how it was matched and which metadata row it got.
 
-## Microbiome from BIOM files
-
-Data setup > "Read the microbiome from" chooses the input; the default is unchanged (filtered Emu TSVs).
-
-- **BIOM files**: every `*.biom` file in the BIOM folder and its subfolders (blank: the `biom` folder in
-  the sequencing data folder, or else the sequencing data folder itself; one `.biom` file also works),
-  e.g. the per study x site files of `split_biom.py` (`emu_1806_gut.biom`, `emu_1947_skin.biom` ...). The
-  study and site of a BIOM sample are read from its sample metadata (`study`, `site`, written by
-  `split_biom.py`) or else from the file name, and a metadata sample is only matched to BIOM samples of its
-  own study and site, so the same sample or file name (e.g. a barcode) may occur in several studies. The metadata is still the sequencing
-  metadata file; a `sample_id` is matched to a BIOM sample by its BIOM sample ID or by the Emu file it
-  came from (with or without folder, `.tsv` and `_rel-abundance...` suffix). Taxa are named at the chosen
-  rank from the BIOM taxonomy (`k__ ... s__`); unassigned reads are left out, as with the TSVs.
-- The BIOM files are used as they are: every taxon in them is analysed (the `keep_for_analysis` column
-  only applies to the filtered TSVs). To analyse a filtered set from BIOM, make the BIOM file from
-  filtered data.
-- **Both**: the filtered TSVs first; the BIOM files add samples that have no TSV. For samples in both,
-  the loading notes give the largest difference in relative abundance, a quick check that the two
-  inputs agree.
-- Command line: `python load_studies.py --source biom --biom-dir /path/to/biom`. Environment variables:
-  `MULTIOMICS_MICROBIOME_SOURCE` (`tsv`, `biom`, `both`) and `MULTIOMICS_BIOM_DIR`.
-- Needs `pip install biom-format h5py` (only for BIOM input).
-
 ## How samples are matched
 
 Samples of different modalities are matched on **study + patient + timepoint**. Sites (lesional,
@@ -141,6 +126,17 @@ non-lesional, healthy, nostril, gut, plasma) are never averaged: each is its own
   HV_NL = non-lesional) it is only used for that site. A volunteer's nostril, gut and plasma samples
   keep those sites.
 
+- **Patient = study + number.** A number is only compared within its own study: patient 27 of 2230 and
+  patient 27 of 1947 are two patients, even if they are the same number. A patient in two studies carries a
+  number of each after the study's prefix (`1393_22_1394_13` = 2230 patient 22 = 1947 patient 13); each study
+  uses its own number, and an id with only another study's number is never linked to a patient of this study.
+  The prefixes (study number and protocol number) are in `datasets.STUDY_ID_PREFIXES`.
+- **A person in two studies.** Such an id (in the metadata `subject` or NGID observation unit) also links the two
+  study patients to one person (Loading notes: "person(s) are in more than one study"). Analysed per study (the
+  default) nothing changes. When studies are pooled ("pooled, adjusted for study", Compare by: study, the
+  Integrated page), the person's samples are permuted together, and exchanged only with persons of the same
+  studies, so one person is never counted as two independent patients. Ids that link two patients of the same
+  study contradict each other and are not linked (listed in the notes).
 - **Patient.** Ids are trimmed and `12.0` / `012` become `12`. When a table writes the subject
   differently from the metadata file (`53_AN` vs `53`), the rule that matches most patients of a
   study is used and reported under "Loading notes" on the Data setup page. Check that note.

@@ -401,7 +401,9 @@ def make_permuter(codes, scheme, strata, blocks, rng):
     """Function returning a permuted copy of label vector `codes`.
     free    : rows exchangeable (within `blocks` if given)
     within  : permute labels inside each stratum (patient)  -> within-patient factors
-    between : permute whole patients (label constant within patient), within `blocks`"""
+    between : permute whole patients (or persons) within `blocks`. A stratum whose label or block differs between its
+              rows (a person in two studies when studies are pooled) is exchanged as a whole, label vector and all,
+              only with strata of the same shape (same blocks); alone in its shape it keeps its labels."""
     blocks = None if blocks is None else np.asarray(blocks, dtype=object)
     strata = None if strata is None else np.asarray(strata, dtype=object)
     if scheme == "free":
@@ -427,8 +429,11 @@ def make_permuter(codes, scheme, strata, blocks, rng):
         return within
     if scheme == "between":
         s = pd.Series(codes)
-        if s.groupby(pat_idx).nunique().max() > 1:
-            raise ValueError("Factor is not constant within patient: cannot permute whole patients.")
+        mixed = s.groupby(pat_idx).nunique().values > 1
+        if blocks is not None:
+            mixed = mixed | (pd.Series(blocks).groupby(pat_idx).nunique().values > 1)
+        if mixed.any():
+            return _cluster_permuter(codes, pat_idx, mixed, blocks, rng)
         first = s.groupby(pat_idx).first().values
         if blocks is None:
             P = len(first)
@@ -443,6 +448,58 @@ def make_permuter(codes, scheme, strata, blocks, rng):
             return nf[pat_idx]
         return between_blocked
     raise ValueError(scheme)
+
+
+def _cluster_permuter(codes, pat_idx, mixed, blocks, rng):
+    """'between' when some strata have rows with different labels or blocks (see make_permuter): ordinary strata swap
+    their single label within their block; a mixed stratum swaps its whole label vector, row for row in block order,
+    with the mixed strata of the same shape."""
+    blk = (np.asarray(blocks, dtype=object) if blocks is not None else np.zeros(len(codes), dtype=object)).astype(str)
+    rows = [np.flatnonzero(pat_idx == i) for i in range(len(mixed))]
+    plain = [i for i in range(len(mixed)) if not mixed[i]]
+    plain_label = np.array([codes[rows[i][0]] for i in plain])
+    by_block = {}
+    for k, i in enumerate(plain):
+        by_block.setdefault(blk[rows[i][0]], []).append(k)
+    shapes = {}
+    for i in np.flatnonzero(mixed):
+        r = sorted(rows[i], key=lambda j: (blk[j], j))
+        shapes.setdefault(tuple(blk[j] for j in r), []).append(np.array(r))
+
+    def permute():
+        out = codes.copy()
+        for ks in by_block.values():
+            src = rng.permutation(len(ks))
+            for k, j in zip(ks, src):
+                out[rows[plain[k]]] = plain_label[ks[j]]
+        for clusters in shapes.values():
+            src = rng.permutation(len(clusters))
+            for target, j in zip(clusters, src):
+                out[target] = codes[clusters[j]]
+        return out
+    return permute
+
+
+def unit_scheme(meta, paired):
+    """(scheme, strata) of a permutation test on units. Paired (timepoints): within patient. Otherwise rows are
+    exchangeable, except that the units of one person in two studies (pooled studies) are moved together."""
+    if paired:
+        return "within", meta["patient"].values
+    if "person" in meta and meta["person"].duplicated().any():
+        return "between", meta["person"].values
+    return "free", None
+
+
+def person_strata(meta):
+    """Whole-patient permutations: the person (a patient in two studies is one person) when known, else the patient."""
+    return (meta["person"] if "person" in meta else meta["patient"]).values
+
+
+def persons_in_two_studies(md) -> int:
+    """Number of persons with samples of more than one study patient in md."""
+    if "person" not in md or md.empty:
+        return 0
+    return int((md.groupby("person")["patient"].nunique() > 1).sum())
 
 
 def perm_test(data, codes, k, cov, scheme="free", strata=None, blocks=None, n_perm=999,
@@ -556,7 +613,7 @@ def most_severe_lesion(md):
         return md
     rank = md["lesion_rank"].astype(float)
     tp = md["timepoint"].astype(object).where(md["timepoint"].notna(), "")
-    best = rank.groupby([md["patient"].values, md["site"].values, tp.values]).transform("min")
+    best = rank.groupby([md["patient"].to_numpy(dtype=object), md["site"].to_numpy(dtype=object), tp.to_numpy(dtype=object)]).transform("min")
     return md[rank.isna() | (rank <= best)]
 
 
@@ -788,7 +845,8 @@ def unit_frame(md, values, stratum, factor=None, keep_lesions=False, shared=True
     for c, kc in zip(group_cols, key_cols):
         Y[kc] = m[c].astype(object).values
     Y = Y.groupby(key_cols, sort=True).mean()
-    extra = {c: (c, how) for c, how in (("local_severity", "max"), ("global_severity", "mean")) if c in m}
+    extra = {c: (c, how) for c, how in (("local_severity", "max"), ("global_severity", "mean"), ("person", "first"))
+             if c in m}
     meta = m.assign(**{c: m[c].astype(object) for c in group_cols}).groupby(group_cols, sort=True).agg(
         severity=("severity", "first"), study=("study", "first"), group=("group", "first"),
         skin_type=("skin_type", "first"), body_site=("body_site", lambda s: " / ".join(map(str, s))),
@@ -864,8 +922,7 @@ def feature_tests(Y, meta, factor, levels, ordered, cov_candidates, perm_block, 
             covs = ["patient"] + [c for c in covs if c != "patient"]
         cov = cov_dummies(sub, covs)
         blocks = sub[perm_block].values if (perm_block in covs) else None
-        scheme = "within" if paired else "free"
-        perm_strata = sub["patient"].values if paired else None
+        scheme, perm_strata = unit_scheme(sub, paired)
         if test == "trend":
             r = perm_test(R, codes.astype(float), None, cov, scheme, perm_strata, blocks, S.n_perm,
                           next(seeds), "feat")
@@ -953,13 +1010,13 @@ def beta_tests(dists, mb, stratum, factor, levels, ordered, cov_candidates, perm
             blocks = mm[perm_block].values if (perm_block in covs) else None
             codes = pd.Categorical(mm[factor], categories=lv).codes.astype(int)
             scheme = "within" if paired else "between"
-            r = perm_test(DD, codes, len(lv), cov, scheme, mm["patient"].values, blocks,
+            r = perm_test(DD, codes, len(lv), cov, scheme, mm["patient"].values if paired else person_strata(mm), blocks,
                           S.n_perm, next(seeds), "dist")
             rows.append(dict(test="PERMANOVA", kind=kind, metric=metric, stratum=stratum,
                              contrast=contrast, lo=lo, hi=hi, n=len(mm), covariates=",".join(covs),
                              n_pairs=int(mm["patient"].nunique()) if paired else np.nan, **r))
             if S.permdisp and stratum != "pooled" and not paired:
-                r = permdisp(DD, codes, len(lv), mm["patient"].values, blocks, S.n_perm, next(seeds))
+                r = permdisp(DD, codes, len(lv), person_strata(mm), blocks, S.n_perm, next(seeds))
                 rows.append(dict(test="PERMDISP", kind=kind, metric=metric, stratum=stratum,
                                  contrast=contrast, lo=lo, hi=hi, n=len(mm), covariates="",
                                  n_pairs=np.nan, **r))
@@ -969,7 +1026,9 @@ def beta_tests(dists, mb, stratum, factor, levels, ordered, cov_candidates, perm
             site_strata = (m["patient"].astype(str) + "|" + tp.astype(str)).values   # pair within patient AND timepoint
             site_jobs = [("site_overall", "lesional vs non-lesional (all)", np.ones(len(m), bool))]
             site_jobs += [("site_per_level", f"lesional vs non-lesional ({l})", lab == l) for l in levels]
+            paired_sites = m["site"].isin(["lesional", "non-lesional"]).values   # healthy volunteers have no pair
             for kind, contrast, mask in site_jobs:
+                mask = mask & paired_sites
                 mm, DD = m[mask], Ds[np.ix_(mask, mask)]
                 if mm["site"].nunique() < 2 or mm["patient"].nunique() < 3:
                     continue
@@ -995,7 +1054,8 @@ def within_patient_frame(dists, mb, factor=None):
         L = [pos[s] for s in g.index[g["site"] == "lesional"]]
         N = [pos[s] for s in g.index[g["site"] == "non-lesional"]]
         if L and N:
-            r = dict(patient=pat, severity=g["severity"].iloc[0], study=g["study"].iloc[0],
+            r = dict(patient=pat, person=g["person"].iloc[0] if "person" in g else pat,
+                     severity=g["severity"].iloc[0], study=g["study"].iloc[0],
                      group=g["group"].iloc[0], skin_type=g["skin_type"].iloc[0],
                      body_site=" / ".join(g["body_site"].astype(str)),
                      samples=", ".join(g["sample"]), site="L vs NL",
@@ -1137,6 +1197,7 @@ def run_analysis(md, mat, clr_mat, S, factor="severity", levels_all=None, ordere
     if factor != "timepoint" and S.timepoint_mode == "separate" and timeless_healthy(fm).any() \
             and fm.loc[~timeless_healthy(fm), "timepoint"].nunique() > 1:
         notes.append("Healthy volunteers sampled at one timepoint only are the reference at every timepoint.")
+    notes += pooled_person_notes(fm, S, factor)
     blocks = make_blocks(md, S, factor)
     seeds = itertools.count(S.seed)
     frames = []
@@ -1149,6 +1210,15 @@ def run_analysis(md, mat, clr_mat, S, factor="severity", levels_all=None, ordere
     tabs = finalize(frames, S)
     tabs["notes"] = notes
     return tabs, blocks
+
+
+def pooled_person_notes(fm, S, factor) -> list:
+    """A note when persons in two studies are analysed together (studies pooled or compared)."""
+    n = persons_in_two_studies(fm)
+    if n and (S.study_mode == "adjust" or factor == "study"):
+        return [f"{n} person(s) are in two of the selected studies: in tests that pool or compare studies, their "
+                f"samples are permuted together as one person (exchanged only with persons of the same studies)."]
+    return []
 
 
 def methods_text(S, factor="severity"):

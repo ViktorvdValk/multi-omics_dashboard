@@ -30,8 +30,6 @@ WORKSPACE = "/workspace/microbiome_analysis"
 DEFAULTS = {
     "cfg_root": os.environ.get("MULTIOMICS_DATA_ROOT", str(L.DATA_ROOT) if L.DATA_ROOT.is_dir() else ""),
     "cfg_rank": "species",
-    "cfg_mb_source": os.environ.get("MULTIOMICS_MICROBIOME_SOURCE", "tsv"),    # tsv, biom or both
-    "cfg_biom": os.environ.get("MULTIOMICS_BIOM_DIR", ""),                     # blank: <data folder>/biom
     "cfg_cer": os.environ.get("MULTIOMICS_CERAMIDES", f"{WORKSPACE}/ceramides/ceramides_all_long_v3.csv"),
     "cfg_blister": os.environ.get("MULTIOMICS_ENERGY_BLISTER",
                                   f"{WORKSPACE}/energy_metabolism/CHDR1806_SKAAL_METABOLOMICS_BLISTER_20261029_v1.xlsx"),
@@ -44,9 +42,8 @@ DEFAULTS = {
 
 
 @st.cache_data(show_spinner=False)
-def _load_microbiome(root, rank, metadata, source="tsv", biom_dir=""):
-    return L.load_studies(rank=rank, data_root=root, metadata_path=metadata or None,
-                          source=source, biom_dir=biom_dir or None)
+def _load_microbiome(root, rank, metadata):
+    return L.load_studies(rank=rank, data_root=root, metadata_path=metadata or None)
 
 
 def read_table(source) -> pd.DataFrame:
@@ -75,7 +72,8 @@ def _saved_map():
 
 def _metadata_path(source, root, legacy=None):
     """The one metadata file: the given path or upload, else (legacy) the microbiome metadata argument, else
-    meta_data_all_complete.csv (or the older names) in the sequencing folder. None if there is none."""
+    meta_data_all_complete.csv (or the older names) in the sequencing folder. None if there is none.
+    An upload is written to a temporary file, which load_bundle deletes again when loading is done."""
     if source is not None and not isinstance(source, str):            # an uploaded file -> a temporary file
         suffix = os.path.splitext(source.name)[1] or ".csv"
         with tempfile.NamedTemporaryFile("wb", suffix=suffix, delete=False) as fh:
@@ -93,33 +91,51 @@ def _metadata_path(source, root, legacy=None):
 
 
 def load_bundle(root, metadata, rank, ceramide_source, blister_source, plasma_source, metaclin_source=None,
-                saved_map=None, mb_source="tsv", biom_dir="") -> dict:
+                saved_map=None) -> dict:
     """Each modality loads on its own: one failing or missing modality never blocks the others. All metadata
     (group, severity, PASI, global / local severity, skin type, body site) comes from ONE metadata file:
-    metaclin_source, else `metadata`, else the one in the sequencing folder."""
+    metaclin_source, else `metadata`, else the one in the sequencing folder.
+    An uploaded metadata file exists on disk only while loading (the microbiome loader reads a path): it is deleted
+    afterwards, also when loading fails, and the bundle keeps its content in memory."""
+    given = lambda s: s is not None and s != ""
+    upload = metaclin_source if given(metaclin_source) and not isinstance(metaclin_source, str) else None
+    meta_file = _metadata_path(metaclin_source if given(metaclin_source) else None, root, metadata)
+    try:
+        label = upload.name if upload is not None else meta_file
+        bundle = _load_bundle(root, rank, meta_file, label, ceramide_source, blister_source, plasma_source, saved_map)
+        if upload is not None and bundle["metadata_file"] is not None:
+            bundle["metadata_file"] = DS.read_metadata_file(meta_file)       # in memory: the file is deleted below
+            bundle["metadata_label"] = upload.name
+        return bundle
+    finally:
+        if upload is not None and meta_file:
+            try:
+                os.remove(meta_file)
+            except OSError:
+                pass
+
+
+def _load_bundle(root, rank, meta_file, meta_label, ceramide_source, blister_source, plasma_source, saved_map) -> dict:
     datasets, status, notes = {}, {}, []
     given = lambda s: s is not None and s != ""
-    mb_source = mb_source if mb_source in L.SOURCES else "tsv"
-    meta_file = _metadata_path(metaclin_source if given(metaclin_source) else None, root, metadata)
     ref = None
     if meta_file:
         try:
             ref = DS.load_metadata_reference(meta_file)
-            notes += ref.notes
-            status["Metadata file"] = f"loaded: {meta_file} ({len(ref.rows)} rows, {len(ref.patients)} patients)"
+            notes += [n.replace(str(meta_file), str(meta_label)) for n in ref.notes]
+            status["Metadata file"] = f"loaded: {meta_label} ({len(ref.rows)} rows, {len(ref.patients)} patients)"
         except Exception as exc:
             status["Metadata file"] = f"not loaded: {exc}"
     else:
         status["Metadata file"] = "no metadata file given: group, severity and scores will be missing"
-    if root or (mb_source != "tsv" and biom_dir):
+    if root:
         try:
             if not meta_file:
                 raise FileNotFoundError("the microbiome needs the metadata file (sample ids, sites, timepoints)")
-            mat, md, n = _load_microbiome(root, rank, meta_file, mb_source, biom_dir)
+            mat, md, n = _load_microbiome(root, rank, meta_file)
             datasets.update(DS.microbiome_datasets(mat, md, n))
-            used = f" from {L.SOURCES[mb_source]}"
-            status["Skin microbiome"] = ("loaded" + used) if "skin" in datasets else "no skin samples in the metadata"
-            status["Gut microbiome"] = ("loaded" + used) if "gut" in datasets else "no gut samples in the metadata"
+            status["Skin microbiome"] = "loaded" if "skin" in datasets else "no skin samples in the metadata"
+            status["Gut microbiome"] = "loaded" if "gut" in datasets else "no gut samples in the metadata"
         except Exception as exc:                                    # show the reason, keep going
             status["Skin microbiome"] = status["Gut microbiome"] = f"not loaded: {exc}"
     else:
@@ -179,7 +195,13 @@ def score_check(datasets: dict, metadata_file) -> pd.DataFrame:
     tab = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
     if len(tab):
         num = DS.to_number(tab["in file"])
-        tab["differs"] = num.notna() & ~np.isclose(num.fillna(0), tab["used"].fillna(np.inf))
+        differs = num.notna() & ~np.isclose(num.fillna(0), tab["used"].fillna(np.inf))
+        # the differences the caption calls expected are not counted: a local severity is kept for lesional
+        # samples only, and a 0 global severity of a patient's non-lesional / nostril row takes the lesional value
+        expected = (((tab["score"] == "local_severity") & tab["site (app)"].ne("lesional"))
+                    | ((tab["score"] == "global_severity") & num.eq(0)
+                       & tab["site (app)"].isin(["non-lesional", "nostril"])))
+        tab["differs"] = differs & ~expected
     return tab
 
 
@@ -196,7 +218,8 @@ def _score_check(bundle):
         st.caption(f"Metadata check not available: {exc}")
         return
     n_diff = int(tab["differs"].sum()) if len(tab) else 0
-    path_label = "the combined metadata (in memory)" if isinstance(path, pd.DataFrame) else str(path)
+    path_label = bundle.get("metadata_label") or ("the combined metadata (in memory)" if isinstance(path, pd.DataFrame)
+                                                  else str(path))
     with st.expander(f"Check every sample against the metadata file ({n_diff} difference(s))", expanded=n_diff > 0):
         st.caption(f"File: {path_label}. 'matched by' says how the sample was matched to a metadata row: by sample id, or "
                    f"by patient + site + timepoint (+ lesion number); 'patient + timepoint' means only the visit was "
@@ -220,7 +243,7 @@ def _clear_results():
 def _use_demo():
     import make_demo_data
     folder = st.session_state.get("demo_dir") or make_demo_data.main(tempfile.mkdtemp(prefix="multiomics_demo_"))
-    st.session_state.update(demo_dir=folder, cfg_root=folder, cfg_rank="genus", cfg_mb_source="tsv",
+    st.session_state.update(demo_dir=folder, cfg_root=folder, cfg_rank="genus",
                             cfg_cer=os.path.join(folder, "ceramides_long.csv"),
                             cfg_blister=os.path.join(folder, "energy_blister.txt"),
                             cfg_plasma=os.path.join(folder, "energy_plasma.txt"),
@@ -249,11 +272,7 @@ def render():
 
 
 # =============================================================== V2: automatic loading from the data drive
-# The combined metadata is a transient artifact — written to a temp dir so it never depends on
-# (or leaves behind) a file in the app / repo directory. Available at deployment without any
-# pre-existing file.
-import tempfile
-COMBINED_METADATA_FILE = os.path.join(tempfile.gettempdir(), "multiomics_combined_metadata.csv")
+# The combined metadata is kept in memory only (downloadable on Data setup): no metadata file is written.
 
 
 def _mtime(path) -> float:
@@ -270,8 +289,6 @@ def _scan(drive, token):
 
 @st.cache_data(show_spinner=False)
 def _read_microbiome(path, sheet, rank, mtime):
-    if path.lower().endswith(".biom"):
-        return L.read_biom_file(path, rank)
     return L.read_biotaviz(D.read_raw(path, sheet), rank, os.path.basename(path))
 
 
@@ -286,7 +303,7 @@ def _meta_values(path, mtime):
 
 
 def _item_ids(item, rank) -> set:
-    """The sample ids of a data file (lower case): Biotaviz / BIOM sample names, else its sample id column."""
+    """The sample ids of a data file (lower case): Biotaviz sample names, else its sample id column."""
     try:
         if item["modality"] == "microbiome":
             mat, _ = _read_microbiome(item["path"], item["sheet"], rank, _mtime(item["path"]))
@@ -325,43 +342,17 @@ def _item_settings(item) -> dict:
 
 
 def load_bundle_drive(items: list, metadata_files: list, rank: str, saved_map=None) -> dict:
-    """V2: load the chosen data files of the drive with the COMBINED metadata of all study folders.
+    """V2: load the chosen data files of the drive with the combined metadata of their metadata files (one per
+    data file, see discovery.match_metadata; kept in memory only).
     items: dicts from discovery.scan (modality / part as chosen); metadata_files: [(path, study)]."""
     datasets, status, notes = {}, {}, []
     disc = pd.DataFrame()
-    ref, meta_file, combined = None, None, None
+    ref, combined, meta_df = None, None, None                       # meta_df stays None if combining fails
     try:
         combined, disc, mnotes = _combine(tuple((str(p), s, _mtime(p)) for p, s in metadata_files))
         notes += mnotes
-        # Recover the microbiome samples that are in the loaded data files but have no metadata row
-        # (e.g. 2230 skin swabs only in the reference). Append their reference rows so the metadata
-        # file and the loaded data agree, and only for studies actually being combined.
-        ref_path = D._find_reference()
-        if ref_path is not None:
-            have = set(combined["sample_id"].astype(str).str.strip().str.lower())
-            studies_in = {str(s) for s in combined["study"].dropna()}
-            for it in items:
-                if it.get("modality") != "microbiome":
-                    continue
-                try:
-                    mat, _ = _read_microbiome(it["path"], it["sheet"], rank, _mtime(it["path"]))
-                except Exception:
-                    continue
-                study = str(it.get("study") or "")
-                if study not in studies_in:
-                    continue
-                missing = {str(x).strip().lower() for x in mat.index} - have
-                if not missing:
-                    continue
-                rec, rnotes = L._recover_from_reference(missing, study, it.get("file", ""), ref_path)
-                notes += rnotes
-                if not rec:
-                    continue
-                base = len(combined)
-                for row in rec:
-                    combined.loc[base] = row
-                    base += 1
-                have |= {r["sample_id"].lower() for r in rec}
+        # Only the metadata files of the drive are used: a data-file sample without a metadata row is reported
+        # (loading notes) and left out; it is never filled in from another file.
         # Pass the combined frame in memory to the downstream loaders — no file on disk is needed.
         meta_df = combined.drop(columns=["_files"], errors="ignore").copy()
         ref = DS.load_metadata_reference(meta_df)
@@ -466,8 +457,9 @@ def _render_drive():
         for n in stdy.notes:
             st.caption(f"⚠ {n}")
     with st.expander(f"Metadata files: {len(used_paths)} of {len(meta_files)} used for the loaded files", expanded=False):
-        st.caption("Only the metadata of the loaded data files is combined: every metadata file of their own study "
-                   "folders, plus a metadata file of another study folder that holds sample ids of a loaded file.")
+        st.caption("Every loaded data file uses ONE metadata file: one that holds sample ids of the data file, the "
+                   "most similar name winning (study number, skin / gut / blister / plasma, version). Only those files "
+                   "are combined, in memory; no other metadata is looked for.")
         C.table(pd.DataFrame([{"used": "yes" if p in used_paths else "",
                                "study folder": Path(p).parent.parent.name if Path(p).parent.name.lower() == "metadata"
                                else Path(p).parent.name, "file": os.path.basename(p), "path": p}
@@ -515,11 +507,6 @@ def _render_drive():
         if bundle is not None and bundle.get("source") == "drive":
             del st.session_state["bundle"]
             _clear_results()
-        if os.path.exists(COMBINED_METADATA_FILE):          # only exists while drive files are loaded
-            try:
-                os.remove(COMBINED_METADATA_FILE)
-            except OSError:
-                pass
         return
     if bundle is None or bundle.get("source") != "drive" or bundle.get("signature") != signature:
         with st.spinner(f"Loading {len(chosen)} file(s) ..."):
@@ -541,15 +528,6 @@ def _render_manual():
         st.subheader("Microbiome (skin, gut)")
         st.text_input("Sequencing data folder", key="cfg_root")
         st.selectbox("Taxonomic rank", ["species", "genus", "family", "phylum"], key="cfg_rank")
-        st.radio("Read the microbiome from", list(L.SOURCES), key="cfg_mb_source", format_func=L.SOURCES.get,
-                 help="Filtered Emu TSVs: as before. BIOM files: the *.biom files of split_biom.py. Both: the TSVs "
-                      "first, the BIOM files add samples without a TSV; for samples in both, the loading notes give "
-                      "the largest difference, so you can check that the two inputs agree.")
-        st.text_input("BIOM folder", key="cfg_biom", disabled=st.session_state.get("cfg_mb_source") == "tsv",
-                      help=f"Blank: the '{L.BIOM_DIR}' folder in the sequencing data folder, or else the sequencing data "
-                           "folder itself. Every *.biom file in it and its subfolders is read (a single .biom file "
-                           "also works). Samples are matched to the metadata sample_id by BIOM sample ID or Emu file "
-                           "name, within the study and site the file belongs to (e.g. emu_1806_gut.biom).")
     with c2:
         st.subheader("Ceramides")
         st.text_input("Ceramide table (path)", key="cfg_cer")
@@ -581,8 +559,7 @@ def _render_manual():
                 st.session_state["cfg_root"].strip(), "", st.session_state["cfg_rank"],
                 pick(cer_up, "cfg_cer"), pick(bl_up, "cfg_blister"), pick(pl_up, "cfg_plasma"),
                 pick(mc_up, "cfg_metaclin"),
-                None if st.session_state.get("demo_dir") == st.session_state["cfg_root"].strip() else _saved_map(),
-                mb_source=st.session_state["cfg_mb_source"], biom_dir=st.session_state["cfg_biom"].strip())
+                None if st.session_state.get("demo_dir") == st.session_state["cfg_root"].strip() else _saved_map())
         _clear_results()
 
 

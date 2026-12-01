@@ -84,7 +84,7 @@ def unit_key(md):
 def _unit_meta(md, key):
     """One row per unit. Every unit is one sample, so its values are that sample's own (nothing is averaged)."""
     m = md.assign(lesion=lesion_tag(md).values, timepoint=md["timepoint"].astype(object))
-    cols = [c for c in ("patient", "study", "group", "severity", "pasi", "local_severity", "global_severity",
+    cols = [c for c in ("patient", "person", "study", "group", "severity", "pasi", "local_severity", "global_severity",
                         "timepoint", "lesion") if c in m]
     meta = m[cols].set_axis(key.values)
     meta = meta[~meta.index.duplicated()]
@@ -224,13 +224,17 @@ def make_unit_permuter(meta: pd.DataFrame, within_study: bool, rng):
     """Returns f() -> index array p (use X[p]). Whole patients are exchanged, only between patients that
     have the same set of timepoints (and lesions, and the same study if within_study), rows staying aligned by
     timepoint and lesion.
-    With one row per patient this is an ordinary (optionally within-study) permutation."""
+    With one row per patient this is an ordinary (optionally within-study) permutation.
+    A person in two studies (meta['person']) is exchanged as a whole: its rows are slots 'study:timepoint', so it is
+    only exchanged with persons of the same studies and timepoints."""
     tp = meta["timepoint"].astype(object).where(meta["timepoint"].notna(), NO_TP).astype(str)
     if "lesion" in meta:                                     # a second lesion is a slot of its own
         les = meta["lesion"].astype(object)
         tp = tp.where(les.isna() | les.eq("L1"), tp + "|" + les.astype(str))
-    tp = tp.values
-    pat = meta["patient"].astype(str).values
+    pat = (meta["person"] if "person" in meta else meta["patient"]).astype(str)
+    two = pat.map(meta.groupby(pat.values)["patient"].nunique()) > 1     # a person with two study patients
+    tp = tp.where(~two.values, meta["study"].astype(str) + ":" + tp).values
+    pat = pat.values
     study = meta["study"].astype(str).values
     rows = {}
     for i, (p, t) in enumerate(zip(pat, tp)):
@@ -359,6 +363,26 @@ def association(D: pd.DataFrame, x: pd.Series, meta: pd.DataFrame, adjust_study:
         return {"n": n, "note": "variable is confounded with the covariates"}
     Fp = np.array([stat(term[permute()])[0] for _ in range(n_perm)])
     return {"n": n, "R2": R2, "F": F, "p": (np.nansum(Fp >= F * (1 - 1e-9)) + 1) / (n_perm + 1), "permutation": scheme}
+
+
+def circular_test(spec, space: str, parts_of) -> str:
+    """Why testing the colour variable `spec` = (source, kind, name) on `space` is circular, or '' if it is not.
+    It is when the variable comes from the same data as the space: an ordination axis of it, or a feature / summary
+    index of a view the space is built from. parts_of(name) -> the views of a space (a view: [itself]; a combined
+    space: its parts)."""
+    source, kind, _ = spec
+    if source == "Metadata":
+        return ""
+    shared = sorted(set(parts_of(source)) & set(parts_of(space)))
+    if not shared:
+        return ""
+    if kind == "axis":
+        if source == space:
+            return "the variable is an ordination axis of this space itself, so it explains the space by construction"
+        return (f"the variable is an ordination axis of a space built from the same view(s) ({', '.join(shared)}), "
+                f"so part of the association is built in")
+    return (f"the variable is measured in a view this space is built from ({', '.join(shared)}), so part of the "
+            f"association is built in")
 
 
 # =============================================================== variables for colouring
