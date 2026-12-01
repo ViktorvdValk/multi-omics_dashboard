@@ -7,6 +7,7 @@ import skin_engine as E
 import skin_plots as P
 import analysis as A
 from views import _common as C
+from views import _literature as LV
 
 
 def render(compartment):
@@ -34,9 +35,10 @@ def render(compartment):
                average=S.timepoint_mode == "average")
     box_levels, box_colors = (po["levels"], P.scale_colors(po["levels"])) if by_ls else (levels, colors)
 
-    tabs = st.tabs(["Overview", "Composition", "Diversity", "Taxa", "Statistical analysis"])
+    tabs = st.tabs(["Overview", "Composition", "Diversity", "Taxa", "Statistical analysis", "Literature"])
     with tabs[0]:
         C.overview(md, int((mat > 0).any().sum()), f"{rank.capitalize()}-level taxa")
+        LV.summary(ds, md)
         for note in ds.notes:
             st.caption(note)
     with tabs[1]:
@@ -94,6 +96,8 @@ def render(compartment):
                    A.SITE_METHODS + "\n" + E.methods_text(S, factor="site") if factor == "site" else
                    E.methods_text(S, factor=factor))
         C.results_section(compartment, S, factor, run, "log2 FC (CLR)", extra_key=rank, methods=methods)
+    with tabs[5]:
+        LV.tab(ds, md)
 
 
 def skin_page():

@@ -4,7 +4,7 @@ blister fluid and in plasma, one file per specimen type, study 1806.
 
 File layout (tab-separated with decimal commas, or Excel):
     LCAB_ID          Subj_ID  Sampling_time  Site  Succinate  Fumarate  Malate  Isocitrate
-    TES0019_1001_A   53_AN    0              L     1,100      0,248     1,331   178,199
+    TES0000_0001_A   902_XY   0              L     1,000      0,100     1,000   100,000
 
 Subj_ID is matched to the subject of the metadata file (see datasets.match_subjects); Sampling_time is
 the file's own timepoint label ('nvt' = not applicable, used for healthy volunteers with a single sample).

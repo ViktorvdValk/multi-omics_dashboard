@@ -14,7 +14,8 @@ streamlit run app.py
 Open **Data setup**. By default it scans the data drive (`Z:\`, see below) and lists every data file;
 click **Load** behind a file (or **Load all**). **Manual loading (paths or uploads)** switches to the
 old form with paths and **Load data**; "Try with synthetic demo data" there loads a made-up data set
-(also: `python make_demo_data.py demo_data`).
+(also: `python make_demo_data.py demo_data`). A made-up copy of the data drive, shaped by `demo_spec.toml`:
+`python make_demo_data.py demo_drive --drive` (point Data setup at the `demo_drive` folder).
 
 ## Automatic loading from the data drive
 
@@ -128,7 +129,7 @@ non-lesional, healthy, nostril, gut, plasma) are never averaged: each is its own
 
 - **Patient = study + number.** A number is only compared within its own study: patient 27 of 2230 and
   patient 27 of 1947 are two patients, even if they are the same number. A patient in two studies carries a
-  number of each after the study's prefix (`1393_22_1394_13` = 2230 patient 22 = 1947 patient 13); each study
+  number of each after the study's prefix (`1393_901_1394_902` = 2230 patient 901 = 1947 patient 902); each study
   uses its own number, and an id with only another study's number is never linked to a patient of this study.
   The prefixes (study number and protocol number) are in `datasets.STUDY_ID_PREFIXES`.
 - **A person in two studies.** Such an id (in the metadata `subject` or NGID observation unit) also links the two
@@ -138,10 +139,11 @@ non-lesional, healthy, nostril, gut, plasma) are never averaged: each is its own
   studies, so one person is never counted as two independent patients. Ids that link two patients of the same
   study contradict each other and are not linked (listed in the notes).
 - **Patient.** Ids are trimmed and `12.0` / `012` become `12`. When a table writes the subject
-  differently from the metadata file (`53_AN` vs `53`), the rule that matches most patients of a
+  differently from the metadata file (`902_XY` vs `902`), the rule that matches most patients of a
   study is used and reported under "Loading notes" on the Data setup page. Check that note.
 - **Timepoint.** Every file keeps its own labels. On the Data setup page each label is assigned to
-  `baseline`, `mid` or `follow-up`. The proposal takes the earliest label of a study as baseline and
+  `baseline`, `mid`, `mid2` (a second visit between mid and follow-up, e.g. 1947 `visit2.1`) or
+  `follow-up`. The proposal takes the earliest label of a study as baseline and
   the latest as follow-up; a blank or `nvt` label is baseline. Edit the table where the proposal is
   wrong (a file with only two of three visits cannot be read automatically) and click
   "Apply timepoint mapping". Your choices are saved in `timepoint_map.csv` next to `app.py`.
@@ -165,6 +167,12 @@ number is used as written; it must mean the same thing for every ceramide in the
 
 ## Pages
 
+- **Data setup** opens, once data is loaded, with an overview: a card per study (disease, patients per group,
+  timepoints, modalities), patients per study / group / modality (hover: per timepoint and site), and patients per
+  combination of modalities.
+- **Literature tab** on every single-modality page: published findings for the loaded diseases (from
+  `literature/findings.csv`; related diseases where there are none), each with a descriptive check against the
+  selected samples (not a test). The readable overview is `literature/overview.md`.
 - **Skin microbiome / Gut microbiome**: composition, alpha diversity, PCoA, single taxa, and the
   permutation statistics of `skin_engine.py`.
 - **Lipidomics (ceramides)**: class composition, chain-length distribution, single ceramides, PCA,
@@ -191,15 +199,16 @@ number is used as written; it must mean the same thing for every ceramide in the
 
 - **Severity / stage** (text): MF stage, or mild / moderate / severe from PASI. Default colours, blue
   (mildest) to red (most severe); healthy volunteers are always green.
-- **Global severity** (number): the `global_severity` column of the metadata file (PASI, mSWAT ...),
-  the score of one visit, so baseline, mid and follow-up keep their own values. A sample matched to a
+- **Global severity** (number): the `global_severity` column of the metadata file (PASI for
+  psoriasis, mSWAT for MF), the score of one visit, so every timepoint keeps its own value. A sample matched to a
   metadata row (by sample id, or patient + site + timepoint) keeps that row's value. Any other sample of
   that **study, patient and timepoint** gets the visit's value when all rows of the visit agree;
   otherwise it is missing (nothing is averaged or maximised; the loading notes list such visits).
   Healthy volunteers have 0 (and stay green in the plots). When timepoints are averaged per patient,
   the patient's global severity is the mean over those timepoints.
 - **Local severity** (number): the `local_severity` of the matched metadata row (see "Metadata: one
-  file"), a property of a lesion, so only lesional samples have it.
+  file"; CAILS for MF, the lesional (local) PASI score for psoriasis), a property of a lesion, so only lesional
+  samples have it.
 - **Check:** Data setup > "Check every sample against the metadata file" lists, per sample of every
   dataset, how it was matched, the value in the matched metadata row next to the value the app uses,
   and flags differences. The status line names the metadata file that was read.
@@ -223,7 +232,15 @@ skin_plots.py        figures of the single-modality pages
 analysis.py          statistics and figures for ceramides and metabolites
 integration.py       views, distances, combined spaces, Procrustes / Mantel / association tests
 explore.py           variables and criteria of the Subset explorer
-make_demo_data.py    synthetic demo data
+make_demo_data.py    synthetic demo data (manual layout; --drive: a data drive from demo_spec.toml)
+literature.py        published findings per modality and disease, and the descriptive check against the data
+literature/          overview.md (literature overview), findings.csv, references.csv (see literature/README.md)
+overview.py          Data setup overview: study cards, patients per study / group / modality, modality overlap
+demo_spec.toml       what the demo drive looks like: rounded values only (see its header, tasks/0002)
+AGENTS.md            rules for the coding agents
+docs/                study_design.md (facts about the studies), decisions.md (choices made and why)
+tasks/               one file per change, with its report (see tasks/README.md)
+tests/               tests on synthetic data: hermes\python.cmd -m pytest tests
 ```
 
 ## Method notes

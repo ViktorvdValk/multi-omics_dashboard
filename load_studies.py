@@ -87,10 +87,46 @@ def local_severity_values(rows: pd.DataFrame, site: pd.Series) -> pd.Series:
     return values.where(site.eq("lesional").values)
 
 
+# a lesion code with its number: L1 / L2, X2, LE2, lesional_2, lesion 2 ...
+_LESION_CODE = r"^(?:lesional|lesion|les|le|l|x)[\s_\-:]*(\d+)$"
+
+
+def lesion_numbers(rows: pd.DataFrame, codes: pd.Series | None = None) -> pd.Series:
+    """Lesion number per row (1, 2 ...; NaN where there is none): a 'lesion_number' / 'lesion_nr' column, else the
+    number in a lesion code (`codes`: the lesion status or site as written, e.g. L1 / L2, X2, LE2, lesional_2)."""
+    for c in ("lesion_number", "lesion_nr"):
+        if c in rows:
+            n = pd.to_numeric(rows[c].astype(str).str.extract(r"(\d+)", expand=False), errors="coerce")
+            if n.notna().any():
+                return n
+    if codes is None:
+        return pd.Series(np.nan, index=rows.index)
+    text = pd.Series(codes, index=rows.index).astype(object).map(
+        lambda v: "" if v is None or (not isinstance(v, str) and pd.isna(v)) else str(v).strip().lower())
+    return pd.to_numeric(text.str.extract(_LESION_CODE, expand=False), errors="coerce")
+
+
+def severity_rank(score: pd.Series, number: pd.Series) -> pd.Series:
+    """Rank of the lesions of ONE patient at ONE timepoint: 1 = highest score (higher = more severe); a lesion
+    without a score counts as most severe. Equal scores (or none): the lesion with the lower lesion number is the
+    more severe one (L1 before L2); without lesion numbers they share the rank."""
+    s = pd.to_numeric(score, errors="coerce")
+    n = pd.to_numeric(pd.Series(number, index=s.index), errors="coerce")
+    out = pd.Series(1.0, index=s.index)
+    for i in s.index:
+        base = 1 + int((s > s[i]).sum()) if pd.notna(s[i]) else 1
+        same = (s == s[i]) if pd.notna(s[i]) else s.isna()
+        ahead = same & n.lt(n[i]) if pd.notna(n[i]) else pd.Series(False, index=s.index)
+        out[i] = base + int(ahead.sum())
+    return out
+
+
 def rank_lesions(rows: pd.DataFrame, subjects: pd.Series, site: pd.Series, study: str):
     """lesion_rank (1 = most severe of the patient's lesions at that timepoint) and a label per sample.
+    Equal scores: the lesion with the lower lesion number (L1) is the most severe (see severity_rank).
     Returns (site with suffixes removed, rank, label, notes)."""
     notes = []
+    number = lesion_numbers(rows, site)
     site = site.copy()
     scores = pd.Series(np.nan, index=rows.index)
     rule = None
@@ -115,12 +151,23 @@ def rank_lesions(rows: pd.DataFrame, subjects: pd.Series, site: pd.Series, study
     label = pd.Series("", index=rows.index, dtype=object)
     if multi.any():
         sc = scores.where(multi)
-        rank[multi] = sc[multi].groupby([subjects[multi].astype(str).to_numpy(dtype=object), tp[multi].astype(str).to_numpy(dtype=object)]).rank(
-            ascending=False, method="min").fillna(1)
+        unranked = multi & sc.isna()
+        by_number = (rule is None or unranked.all()) and number[multi].notna().all()
+        if by_number:                              # no severity value at all, but lesion numbers (L1 / L2)
+            sc = pd.Series(np.nan, index=rows.index)
+        groups = sc[multi].groupby([subjects[multi].astype(str).to_numpy(dtype=object),
+                                    tp[multi].astype(str).to_numpy(dtype=object)]).groups
+        ties = 0
+        for idx in groups.values():
+            rank[idx] = severity_rank(sc[idx], number[idx])
+            plain = sc[idx].rank(ascending=False, method="min").fillna(1)
+            ties += int((rank[idx] != plain).any())
         label[multi] = np.where(rank[multi] == 1, "most severe lesion", "less severe lesion")
         n_pat = subjects[multi].nunique()
-        unranked = multi & sc.isna()
-        if rule is None or unranked.all():
+        if by_number:
+            notes.append(f"[{study}] {n_pat} patient(s) have more than one lesional sample at a timepoint and no "
+                         f"severity value for them; the lesion number (L1 / L2) says which is the most severe")
+        elif rule is None or unranked.all():
             notes.append(f"[{study}] {n_pat} patient(s) have more than one lesional sample at a timepoint, but the "
                          f"metadata has no column saying which lesion is the most severe; their lesions are averaged. "
                          f"Set LESION_COLUMN (and LESION_ORDER) in load_studies.py.")
@@ -129,7 +176,9 @@ def rank_lesions(rows: pd.DataFrame, subjects: pd.Series, site: pd.Series, study
             notes.append(f"[{study}] {n_pat} patient(s) have more than one lesional sample at a timepoint; the most "
                          f"severe is read from {rule}"
                          + (f". {int(unranked.sum())} lesion(s) without a value count as most severe"
-                            if unranked.any() else ""))
+                            if unranked.any() else "")
+                         + (f". {ties} visit(s) have lesions with equal values: the lower lesion number (L1) "
+                            f"counts as the most severe" if ties else ""))
     return site, rank, label, notes
 
 
@@ -273,7 +322,8 @@ def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.Dat
         h = int(np.flatnonzero(head.values)[0])
     else:                                              # no header row: the row before the first numbered row
         h = max(int(np.flatnonzero(first.str.match(_BIOTAVIZ_ID).values)[0]) - 1, 0)
-    header = raw.iloc[h].astype(str).str.strip().tolist()
+    # an empty header cell is missing (NaN) when read from Excel with pandas 3, "nan" with pandas 2
+    header = ["" if pd.isna(c) else str(c).strip() for c in raw.iloc[h]]
     body = raw.iloc[h + 1:].reset_index(drop=True)
     body = body[body.iloc[:, 0].astype(str).str.match(_BIOTAVIZ_ID) & body.iloc[:, 1].notna()]
     # keep every sample name together with its own column position: an empty header cell between samples
@@ -493,7 +543,7 @@ def standardize_study_metadata(
 
     subjects = rows["subject"].fillna("").astype(str).str.strip()
     subjects = subjects.where(subjects.ne(""), rows["sample_id"])
-    subjects = subjects.map(lambda s: DS.own_subject(s, study))    # '1393_22_1394_13' in 2230 -> '22' (one patient)
+    subjects = subjects.map(lambda s: DS.own_subject(s, study))    # '1393_901_1394_902' in 2230 -> '901' (one patient)
 
     raw_groups = rows["group"].fillna("").astype(str).str.strip()
 

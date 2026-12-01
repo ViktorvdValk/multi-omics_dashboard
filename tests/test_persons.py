@@ -20,30 +20,30 @@ def _meta(rows):
 
 def test_ids_with_two_studies_numbers_link_one_person():
     ref = DS.load_metadata_reference(_meta([
-        ["S1", "2230", "22", "1393_22_1394_13", "MF"], ["S2", "1947", "13", "", "MF"],
+        ["S1", "2230", "901", "1393_901_1394_902", "MF"], ["S2", "1947", "902", "", "MF"],
         ["S3", "2230", "27", "", "MF"], ["S4", "1947", "27", "", "healthy"]]))
-    assert ref.persons == {"2230|22": "1947|13 = 2230|22", "1947|13": "1947|13 = 2230|22"}
+    assert ref.persons == {"2230|901": "1947|902 = 2230|901", "1947|902": "1947|902 = 2230|901"}
     assert "2230|27" not in ref.persons and "1947|27" not in ref.persons     # same number, different people
     assert any("more than one study" in n for n in ref.notes)
 
 
 def test_contradicting_ids_are_not_linked():
     ref = DS.load_metadata_reference(_meta([
-        ["S1", "2230", "22", "1393_22_1394_13", "MF"], ["S2", "2230", "23", "1393_23_1394_13", "MF"],
-        ["S3", "1947", "13", "", "MF"]]))
+        ["S1", "2230", "901", "1393_901_1394_902", "MF"], ["S2", "2230", "903", "1393_903_1394_902", "MF"],
+        ["S3", "1947", "902", "", "MF"]]))
     assert ref.persons == {}
     assert any("contradict" in n for n in ref.notes)
 
 
 def test_harmonise_gives_every_sample_its_person():
     ref = DS.load_metadata_reference(_meta([
-        ["S1", "2230", "22", "1393_22_1394_13", "MF"], ["S2", "1947", "13", "", "MF"], ["S3", "1947", "27", "", "MF"]]))
-    cer = pd.DataFrame({"study": ["2230", "1947", "1947"], "subject": ["22", "13", "27"], "occ": ["1"] * 3,
+        ["S1", "2230", "901", "1393_901_1394_902", "MF"], ["S2", "1947", "902", "", "MF"], ["S3", "1947", "27", "", "MF"]]))
+    cer = pd.DataFrame({"study": ["2230", "1947", "1947"], "subject": ["901", "902", "27"], "occ": ["1"] * 3,
                         "location": ["L"] * 3, "ceramide": ["NS_C34"] * 3, "value": ["1", "2", "3"]})
     ds = {"ceramides": ceramide_dataset(cer)}
     DS.harmonise(ds, ref)
     person = ds["ceramides"].md.set_index("patient")["person"]
-    assert person["2230|22"] == person["1947|13"] == "1947|13 = 2230|22" and person["1947|27"] == "1947|27"
+    assert person["2230|901"] == person["1947|902"] == "1947|902 = 2230|901" and person["1947|27"] == "1947|27"
 
 
 def _old_between(codes, strata, seed, n):
@@ -103,7 +103,7 @@ def test_pooled_analysis_with_a_person_in_two_studies(tmp_path):
 
 
 def test_integrated_permutation_keeps_a_person_together():
-    meta = pd.DataFrame({"patient": ["2230|22", "1947|13", "2230|1", "2230|2", "1947|5", "1947|6"],
+    meta = pd.DataFrame({"patient": ["2230|901", "1947|902", "2230|1", "2230|2", "1947|5", "1947|6"],
                          "person": ["P", "P", "2230|1", "2230|2", "1947|5", "1947|6"],
                          "study": ["2230", "1947", "2230", "2230", "1947", "1947"],
                          "timepoint": ["baseline"] * 6}, index=list("uvwxyz"))

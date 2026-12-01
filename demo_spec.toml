@@ -1,0 +1,113 @@
+# demo_spec.toml: what the synthetic demo data drive looks like. make_demo_data.py reads it (make_demo_drive).
+#
+# Who changes what (tasks/0002): hermes updates the VALUES from the real data inside myDRE; Claude changes the
+# FORMAT and the generator. The repository is public, so every value follows these rules, checked by
+# make_demo_data.check_spec (run by tests/test_demo_spec.py; the generator refuses a file that breaks one):
+#   - counts of patients and persons are rounded to 5; a group with fewer than 5 is written as 5;
+#   - shares are between 0 and 1, with at most 2 decimals;
+#   - levels have at most 2 significant digits (1.3, 0.35, 180, 5000);
+#   - labels are names only (groups, stages, sites, timepoint labels, taxa, metabolites): never an id, a file
+#     name or a date (no '_', no run of 4 or more digits);
+#   - score ranges (low, high) are rounded 10th and 90th percentiles, never one patient's value;
+#   - nothing about differences between groups, lesional and non-lesional skin, or timepoints: a typical level
+#     is for all samples together (skin microbiome: per body site, non-lesional skin and nostril). The demo's
+#     effects are invented in make_demo_data.py, so no research result ends up here.
+
+format = 1
+seed = 11
+
+[persons]
+in_2230_and_1947 = 5            # people with a patient number in both 2230 and 1947
+
+# ------------------------------------------------------------------ studies
+# patients: per group. stages: MF stage labels, given at random to the MF patients. skin_sites: per patient.
+# second_lesion: share of patients with a second, less severe lesion. *_score: name and typical range.
+# visits: per data file, the file's own timepoint labels, earliest first -> share of patients sampled then.
+# healthy_visit: the label of the single sample of a healthy control (default: the file's first label).
+
+[studies.2230]
+patients = { MF = 45 }
+stages = ["IA", "IB", "IIB", "IVA1", "FMF", "Sezary"]
+skin_sites = ["lesional", "non-lesional", "nostril"]
+second_lesion = 0.74
+global_score = { name = "mSWAT", low = 3, high = 33 }
+local_score = { name = "CAILS", low = 1, high = 18 }
+
+[studies.2230.visits]
+skin_microbiome = { visit1 = 1.0, visit2 = 0.6 }
+ceramides = { "1" = 1.0 }
+
+[studies.1947]
+patients = { MF = 20, healthy = 10 }
+stages = ["IA", "IB", "FMF"]
+skin_sites = ["lesional", "non-lesional"]     # nostril only for the persons who are also in 2230
+second_lesion = 0.0
+global_score = { name = "mSWAT", low = 1, high = 14 }
+local_score = { name = "CAILS", low = 1, high = 18 }
+
+[studies.1947.visits]
+skin_microbiome = { visit1 = 1.0, visit2 = 1.0, "visit2.1" = 1.0, visit99 = 1.0 }
+gut_microbiome = { d1 = 1.0, d83 = 0.9 }
+ceramides = { "2" = 0.7, "61" = 0.3, "62" = 0.1, "99" = 1.0 }
+
+[studies.1806]
+patients = { psoriasis = 25, healthy = 10 }
+skin_sites = ["lesional", "non-lesional"]
+second_lesion = 0.0
+global_score = { name = "PASI", low = 2, high = 11 }
+local_score = { name = "local PASI", low = 1, high = 7 }
+
+[studies.1806.visits]
+skin_microbiome = { d1 = 1.0, d112 = 0.6 }
+gut_microbiome = { d1 = 1.0, d112 = 0.7 }
+ceramides = { "-14" = 1.0, "0" = 1.0, "28" = 0.7, "112" = 0.7 }
+energy = { "0" = 1.0, "28" = 0.7, "111" = 0.7, "112" = 0.7 }   # 111 = follow-up, 112 = follow-up2 (two distinct visits)
+
+[studies.1806.healthy_visit]
+energy = "nvt"
+
+# ------------------------------------------------------------------ modalities
+# share: typical share of the reads (%) per genus, in the order of `genera`; for skin per body site (non-lesional
+# skin and nostril). Lesional skin has no share of its own: it is the non-lesional share with the invented effect.
+#
+# Microbiome files come in two companion variants: one whose taxon rows already hold relative proportions, and
+# one whose taxon rows hold raw read counts (the proportions variant then collapses the taxon rows when the
+# loader divides them by the sample total, so most of the sample ends up in the "unclassified" bucket). Both are
+# present on the drive for the same sample set; the raw-count variant is the one that reads cleanly at genus
+# level and is what these values are summarised from. (Claude: the demo copies the raw-count shape.)
+
+[skin_microbiome]
+reads = { low = 11000, high = 57000 }
+genera = ["Cutibacterium", "Staphylococcus", "Corynebacterium", "Streptococcus", "Micrococcus", "Kocuria",
+          "Paracoccus", "Anaerococcus", "Faucicola", "Snodgrassella"]
+
+[skin_microbiome.share]
+non-lesional = [8.3, 23, 11, 1.1, 2.2, 1.9, 1.1, 0.64, 0.42, 0]
+nostril = [11, 25, 38, 0.3, 0, 0, 0, 0.58, 0, 0.4]
+
+[gut_microbiome]
+reads = { low = 48000, high = 90000 }
+genera = ["Faecalibacterium", "Phocaeicola", "Blautia", "Collinsella", "Bifidobacterium", "Vescimonas",
+          "Roseburia", "Bacteroides", "Subdoligranulum", "Agathobacter", "Ruminococcus",
+          "Fusicatenibacter", "Mediterraneibacter", "Anaerobutyricum"]
+share = [7.4, 4.2, 3.9, 2.7, 2.3, 1.8, 1.5, 1.5, 1.5, 1.0, 1.0, 0.73, 0.67, 0.62]
+
+[energy]
+level = { Succinate = 0.59, Fumarate = 0.2, Malate = 0.93, Isocitrate = 150 }   # typical level per metabolite
+spread = 0.55                   # spread on the ln scale
+missing = 0.02                  # share of empty cells
+
+[ceramides]
+classes = ["NS", "NP", "NH", "AS", "AP", "AH"]
+carbons = [32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58]
+eo_classes = ["EOS", "EOP", "EOH"]
+eo_carbons = [60, 62, 64, 66, 68, 70, 72, 74, 76, 78]
+zero = 0.76                     # share of values written as 0 (not detected)
+missing = 0.01                  # share of empty cells
+
+# ------------------------------------------------------------------ quirks of the real files the demo copies
+[quirks]
+empty_header_cell = true        # an empty header cell between the samples of one Biotaviz file (2230 skin)
+hex_barcode_rows = true         # metadata rows with a hex swab barcode and no sequencing_id (no data column)
+skin_row_without_lesion_status = true   # one skin sample whose metadata row has no lesion status (1947)
+tied_lesion_scores = true       # two lesions of one patient with the same local severity (L1 = the most severe)

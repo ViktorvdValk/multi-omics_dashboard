@@ -217,7 +217,9 @@ def _natural_key(text):
     return [(0, int(t)) if t.isdigit() else (1, t) for t in re.split(r"(\d+)", str(text))]
 
 
-TIMEPOINT_ORDER = ["screening", "baseline", "mid", "follow-up"]   # canonical visit labels, earliest first
+# canonical visit labels, earliest first. mid2: a second visit between mid and follow-up (1947 visit2.1), kept apart
+# from mid so the two are never averaged
+TIMEPOINT_ORDER = ["screening", "baseline", "mid", "mid2", "follow-up"]
 
 
 def timepoint_levels(md, order=None):

@@ -16,6 +16,7 @@ import streamlit as st
 import datasets as DS
 import discovery as D
 import load_studies as L
+import overview as O
 from ceramide_loader import ceramide_dataset
 from energy_loader import energy_dataset, split_by_metadata
 from views import _common as C
@@ -412,7 +413,7 @@ def load_bundle_drive(items: list, metadata_files: list, rank: str, saved_map=No
     tmap = None
     if datasets:
         notes += DS.harmonise(datasets, ref)
-        tmap = DS.timepoint_map(datasets, saved_map, ref)
+        tmap = DS.timepoint_map(datasets, saved_map, ref, one_metadata_file=False)   # one metadata file per data file
         notes += DS.apply_timepoint_map(datasets, tmap, ref)
     for ds in datasets.values():
         notes += ds.notes
@@ -563,7 +564,37 @@ def _render_manual():
         _clear_results()
 
 
+def _overview_section(datasets):
+    """What is loaded, at a glance: a card per study, patients per study / group / modality, and how many
+    patients have each combination of modalities (the size of an integrated analysis)."""
+    cards = O.study_cards(datasets)
+    if not cards:
+        return
+    st.subheader("Loaded data at a glance")
+    for start in range(0, len(cards), 4):
+        row = cards[start:start + 4]
+        for col, c in zip(st.columns(4), row):
+            with col.container(border=True):
+                st.markdown(f"**{c['study']}** · {c['disease']}")
+                st.caption(" · ".join(f"{g} {n}" for g, n in c["groups"].items()) + f" · {c['samples']} samples"
+                           + (f"  \n{', '.join(c['timepoints'])}" if c["timepoints"] else ""))
+                st.markdown(" ".join(f":{O.CHIP.get(m, 'gray')}-background[{O.SHORT.get(m, m)}]"
+                                     for m in c["modalities"]))
+    count, hover = O.coverage(datasets)
+    tab = O.overlap(datasets)
+    left, right = st.columns([5, 6])
+    with left:
+        C.plot(O.coverage_figure(count, hover), key="overview_coverage")
+    with right:
+        C.plot(O.overlap_figure(tab), key="overview_overlap")
+    st.caption("Patients: study + patient number (a person in two studies counts once per study). The matrix "
+               "counts patients with at least one sample (hover: per timepoint and site); the bars count patients "
+               "with exactly that combination of modalities, which is what an integrated analysis can pair.")
+
+
 def _bundle_sections(bundle):
+    if bundle.get("datasets"):
+        _overview_section(bundle["datasets"])
     st.subheader("Status")
     C.table(pd.DataFrame([{"modality": k, "status": v} for k, v in bundle["status"].items()]))
     disc = bundle.get("discrepancies")
@@ -592,7 +623,8 @@ def _bundle_sections(bundle):
 
     st.subheader("Timepoints")
     st.caption("Samples of different modalities are matched on study, patient and timepoint. Every file has its "
-               "own labels, so each label is assigned to baseline, mid or follow-up here. The proposal takes the "
+               "own labels, so each label is assigned to baseline, mid, mid2 or follow-up here (mid2: a second "
+               "visit between mid and follow-up). The proposal takes the "
                "earliest label of a study as baseline and the latest as follow-up: check it, especially where a "
                "file has only two of three visits. A blank or 'nvt' label counts as baseline.")
     # the metadata rows cover several timepoints and are matched to the microbiome labels above; they are not

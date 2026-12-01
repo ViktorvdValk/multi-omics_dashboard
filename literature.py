@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""
+literature.py -- what is known from the literature, per modality and disease, and what the loaded data shows.
+
+    literature/findings.csv     one row per published finding: modality, disease, feature, how to compute it from
+                                the loaded data (measure), comparison, direction, evidence and references
+    literature/references.csv   the references (key, authors, year, title, journal, doi, url, checked)
+    literature/overview.md      the literature overview, ordered by modality and disease, for reading
+
+Every single-modality page has a 'Literature' tab (views/_literature.py): the findings for the diseases that are
+loaded, each with a check against the samples selected on the page. That check is DESCRIPTIVE: the direction of
+medians (or of a rank correlation), never a test, and it says nothing about significance. A modality without
+published findings for a loaded disease shows the findings of related diseases, marked as such.
+
+    python literature.py --bib > references.bib      the references as BibTeX, for a reference manager
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+FOLDER = Path(__file__).resolve().with_name("literature")
+MODALITIES = ("skin", "gut", "ceramides", "energy")
+COMPARISONS = {
+    "lesional_vs_nonlesional": "lesional vs non-lesional",
+    "lesional_vs_healthy": "lesional vs healthy",
+    "nonlesional_vs_healthy": "non-lesional vs healthy",
+    "patients_vs_healthy": "patients vs healthy",
+    "with_global_severity": "with global severity",
+    "with_local_severity": "with local severity",
+    "over_treatment": "baseline to follow-up",
+}
+ARROWS = {"up": "↑", "down": "↓", "none": "≈", "mixed": "⇅"}
+EVIDENCE = ("meta-analysis", "systematic review", "several studies", "single study", "mixed")
+DISEASES = ("MF", "psoriasis", "AD", "vitiligo")
+# the group labels of the metadata that belong to a disease (lower case)
+DISEASE_GROUPS = {"MF": ("mf", "ctcl", "fmf", "sezary", "sézary", "mycosis fungoides"),
+                  "psoriasis": ("psoriasis", "pso")}
+# findings of these diseases are shown (marked 'related') for a modality without findings of the loaded disease
+RELATED = {"MF": ("psoriasis", "AD", "vitiligo"), "psoriasis": ("AD", "vitiligo")}
+HEALTHY = "healthy"
+MIN_PAIRS, MIN_GROUP, MIN_CORR = 3, 3, 5
+# 'about the same' (≈): fewer than this share of pairs move the way of the median, medians differ by less than
+# this share, or a rank correlation is weaker than this
+SAME_PAIRS, SAME_MEDIANS, SAME_CORR = 0.6, 0.1, 0.1
+
+
+# =============================================================== the tables
+def load_findings(folder: Path | str | None = None) -> pd.DataFrame:
+    f = pd.read_csv(Path(folder or FOLDER) / "findings.csv", dtype=str, keep_default_na=False)
+    return f.apply(lambda c: c.str.strip())
+
+
+def load_references(folder: Path | str | None = None) -> pd.DataFrame:
+    r = pd.read_csv(Path(folder or FOLDER) / "references.csv", dtype=str, keep_default_na=False)
+    return r.apply(lambda c: c.str.strip()).set_index("key", drop=False)
+
+
+def check_tables(findings: pd.DataFrame, refs: pd.DataFrame) -> list:
+    """Every way the two tables break their rules (empty list: none). Run by tests/test_literature.py."""
+    problems = []
+    if not findings["id"].is_unique:
+        problems.append("findings.csv: ids are not unique")
+    if not refs.index.is_unique:
+        problems.append("references.csv: keys are not unique")
+    for _, r in findings.iterrows():
+        where = f"findings.csv {r['id']}"
+        if r["modality"] not in MODALITIES:
+            problems.append(f"{where}: modality {r['modality']!r} is not one of {MODALITIES}")
+        if r["disease"] not in DISEASES:
+            problems.append(f"{where}: disease {r['disease']!r} is not one of {DISEASES}")
+        if r["comparison"] not in COMPARISONS:
+            problems.append(f"{where}: comparison {r['comparison']!r} is unknown")
+        if r["direction"] not in ARROWS:
+            problems.append(f"{where}: direction {r['direction']!r} is not one of {list(ARROWS)}")
+        if r["evidence"] not in EVIDENCE:
+            problems.append(f"{where}: evidence {r['evidence']!r} is not one of {EVIDENCE}")
+        if r["measure"] and not re.match(r"^(taxon|derived|metabolite):.+", r["measure"]):
+            problems.append(f"{where}: measure {r['measure']!r} is not taxon:/derived:/metabolite:")
+        keys = [k for k in r["refs"].split(";") if k]
+        if not keys:
+            problems.append(f"{where}: no reference")
+        for k in keys:
+            if k not in refs.index:
+                problems.append(f"{where}: reference {k!r} is not in references.csv")
+        if len(r["note"]) > 160:
+            problems.append(f"{where}: the note is longer than 160 characters (keep it to one line)")
+    for k, r in refs.iterrows():
+        if not (r["doi"] or r["url"]):
+            if r["journal"] and r["volume_pages"]:
+                continue                                         # an old paper without DOI: journal + pages
+            problems.append(f"references.csv {k}: no DOI, URL or journal pages")
+        if r["checked"] not in ("yes", "partly"):
+            problems.append(f"references.csv {k}: checked must be yes or partly")
+    return problems
+
+
+def short_ref(refs: pd.DataFrame, key: str) -> str:
+    """'Licht 2024' for a reference key."""
+    if key not in refs.index:
+        return key
+    r = refs.loc[key]
+    first = re.split(r"[,;(]", r["authors"])[0].strip().split(" ")[0] if r["authors"] and \
+        not r["authors"].startswith("(") else r["journal"]
+    return f"{first} {r['year']}"
+
+
+def citation(refs: pd.DataFrame, key: str) -> str:
+    """One line in markdown: authors (year). Title. Journal volume. DOI link."""
+    r = refs.loc[key]
+    link = f"https://doi.org/{r['doi']}" if r["doi"] else r["url"]
+    where = ", ".join(x for x in (r["journal"], r["volume_pages"]) if x)
+    text = f"{r['authors']} ({r['year']}). {r['title']}. *{where}*."
+    return text + (f" [{r['doi'] or 'link'}]({link})" if link else "")
+
+
+def to_bibtex(refs: pd.DataFrame) -> str:
+    out = []
+    for k, r in refs.iterrows():
+        fields = {"author": r["authors"].replace(", ", " and ").replace("...", "others"), "year": r["year"],
+                  "title": "{" + r["title"] + "}", "journal": r["journal"], "pages": r["volume_pages"],
+                  "doi": r["doi"], "url": r["url"]}
+        body = ",\n".join(f"  {f} = {{{v}}}" for f, v in fields.items() if v)
+        out.append(f"@article{{{k},\n{body}\n}}")
+    return "\n\n".join(out) + "\n"
+
+
+# =============================================================== which findings a page shows
+def disease_of(group) -> str | None:
+    g = str(group).strip().lower()
+    return next((d for d, labels in DISEASE_GROUPS.items() if g in labels), None)
+
+
+def loaded_diseases(md: pd.DataFrame) -> list:
+    return [d for d in DISEASE_GROUPS if any(disease_of(g) == d for g in pd.unique(md["group"].astype(str)))]
+
+
+def select(findings: pd.DataFrame, modality: str, diseases) -> pd.DataFrame:
+    """The findings of `modality` for every loaded disease ('for'); where a disease has none for this modality,
+    the findings of its related diseases (column 'related' True)."""
+    rows = []
+    for d in diseases:
+        own = findings[findings["modality"].eq(modality) & findings["disease"].eq(d)]
+        related = own.empty
+        if related:
+            own = findings[findings["modality"].eq(modality) & findings["disease"].isin(RELATED.get(d, ()))]
+        rows.append(own.assign(**{"for": d, "related": related}))
+    return pd.concat(rows, ignore_index=True) if rows else findings.iloc[0:0].assign(**{"for": "", "related": False})
+
+
+# =============================================================== the check against the loaded data
+def values(ds, measure: str) -> tuple[pd.Series | None, str]:
+    """(value per sample, kind) of a finding's measure in a Dataset; (None, reason) when it cannot be computed.
+    kind: 'share' (relative abundance), 'ln' (log concentration) or 'value'."""
+    if not measure:
+        return None, "not computed from these data"
+    kind, _, name = measure.partition(":")
+    if kind == "taxon":
+        cols = {str(c).lower(): c for c in ds.mat.columns}
+        hit = next((cols[a.lower()] for a in name.split("|") if a.lower() in cols), None)
+        if hit is None:
+            return None, "taxon not in the loaded rank"
+        mat = ds.mat
+        share = mat[hit] / mat.sum(axis=1).replace(0, np.nan) if ds.kind != "compositional" else mat[hit]
+        return share.astype(float), "share"
+    if kind == "derived":
+        if ds.derived is None or name not in ds.derived.columns:
+            return None, "index not computed"
+        return pd.to_numeric(ds.derived[name], errors="coerce"), "value"
+    if kind == "metabolite":
+        if name not in ds.mat.columns:
+            return None, "not in this panel"
+        lo = getattr(ds, "log_observed", None)
+        v = lo[name] if lo is not None and name in lo.columns else np.log(ds.mat[name].where(ds.mat[name] > 0))
+        return pd.to_numeric(v, errors="coerce"), "ln"
+    return None, "unknown measure"
+
+
+def _fmt(x, kind) -> str:
+    if pd.isna(x):
+        return "–"
+    if kind == "share":
+        return f"{100 * x:.1f}%"
+    if kind == "ln":
+        return f"{np.exp(x):.3g}"
+    return f"{x:.3g}"
+
+
+def _sign(x) -> str:
+    return "none" if pd.isna(x) or x == 0 else "up" if x > 0 else "down"
+
+
+def _rank_corr(x: pd.Series, y: pd.Series) -> float:
+    ok = x.notna() & y.notna()
+    if ok.sum() < MIN_CORR or x[ok].nunique() < 2 or y[ok].nunique() < 2:
+        return np.nan
+    return float(x[ok].rank().corr(y[ok].rank()))
+
+
+def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
+    """What the selected samples (md) show for one finding, for the patients of `disease`.
+    Returns {'direction': up/down/none/None, 'text': ...}. Descriptive only: medians or a rank correlation."""
+    v, kind = values(ds, finding["measure"])
+    if v is None:
+        return {"direction": None, "text": kind}
+    v = v.reindex(md.index)
+    dis = md["group"].map(disease_of).eq(disease)
+    healthy = md["group"].astype(str).str.lower().eq(HEALTHY) & md["study"].isin(md.loc[dis, "study"].unique())
+    site = md["site"].astype(str)
+    tp = md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str)
+    comp = finding["comparison"]
+    own_site = finding["site"] or ("gut" if ds.name == "gut" else "lesional")
+
+    def per_patient(mask):
+        return v[mask].groupby(md.loc[mask, "patient"].astype(str)).mean().dropna()
+
+    if comp == "lesional_vs_nonlesional":
+        key = md["patient"].astype(str) + "|" + tp
+        les = v[dis & site.eq("lesional")].groupby(key[dis & site.eq("lesional")]).mean()
+        nl = v[dis & site.eq("non-lesional")].groupby(key[dis & site.eq("non-lesional")]).mean()
+        d = (les - nl).dropna()
+        if len(d) < MIN_PAIRS:
+            return {"direction": None, "text": f"too few lesional / non-lesional pairs ({len(d)})"}
+        direction = _sign(d.median())
+        k = int((np.sign(d) == {"up": 1, "down": -1}.get(direction, 0)).sum())
+        direction = direction if k >= SAME_PAIRS * len(d) else "none"
+        return {"direction": direction, "text": f"{ARROWS[direction]} in {k} of {len(d)} pairs"}
+    if comp in ("lesional_vs_healthy", "nonlesional_vs_healthy", "patients_vs_healthy"):
+        psite = {"lesional_vs_healthy": "lesional", "nonlesional_vs_healthy": "non-lesional"}.get(comp, own_site)
+        hsite = (psite,) if comp == "patients_vs_healthy" else ("healthy", "non-lesional")
+        p = per_patient(dis & site.eq(psite))
+        h = per_patient(healthy & site.isin(hsite))
+        if len(p) < MIN_GROUP or len(h) < MIN_GROUP:
+            return {"direction": None, "text": f"too few people ({len(p)} patients, {len(h)} healthy)"}
+        mp, mh = p.median(), h.median()
+        scale = max(abs(mp), abs(mh)) if kind != "ln" else 1.0        # ln: a difference of 0.1 is about 10%
+        direction = "none" if abs(mp - mh) < SAME_MEDIANS * scale else _sign(mp - mh)
+        return {"direction": direction, "text": f"{ARROWS[direction]} median {_fmt(mp, kind)} vs {_fmt(mh, kind)} "
+                                                f"({len(p)} vs {len(h)} people)"}
+    if comp in ("with_global_severity", "with_local_severity"):
+        col = "global_severity" if comp == "with_global_severity" else "local_severity"
+        mask = dis & site.eq(own_site if comp == "with_global_severity" else "lesional")
+        r = _rank_corr(v[mask], pd.to_numeric(md.loc[mask, col], errors="coerce"))
+        if pd.isna(r):
+            return {"direction": None, "text": "too few samples with a severity score"}
+        direction = "none" if abs(r) < SAME_CORR else _sign(r)
+        return {"direction": direction, "text": f"{ARROWS[direction]} rank correlation {r:+.2f} "
+                                                f"(n {int((v[mask].notna()).sum())})"}
+    if comp == "over_treatment":
+        order = {t: i for i, t in enumerate(("screening", "baseline", "mid", "mid2", "follow-up"))}
+        mask = dis & site.eq(own_site) & tp.isin(order)
+        g = pd.DataFrame({"p": md.loc[mask, "patient"].astype(str), "t": tp[mask].map(order), "v": v[mask]}).dropna()
+        g = g.groupby(["p", "t"])["v"].mean().reset_index()
+        first = g.loc[g.groupby("p")["t"].idxmin()].set_index("p")
+        last = g.loc[g.groupby("p")["t"].idxmax()].set_index("p")
+        d = (last["v"] - first["v"])[last["t"] > first["t"]]
+        if len(d) < MIN_PAIRS:
+            return {"direction": None, "text": f"too few patients with two timepoints ({len(d)})"}
+        direction = _sign(d.median())
+        k = int((np.sign(d) == {"up": 1, "down": -1}.get(direction, 0)).sum())
+        direction = direction if k >= SAME_PAIRS * len(d) else "none"
+        return {"direction": direction, "text": f"{ARROWS[direction]} in {k} of {len(d)} patients"}
+    return {"direction": None, "text": "comparison not computed"}
+
+
+def agreement(literature: str, data: str | None) -> str:
+    """✓ same direction, ✗ opposite, – nothing to compare (no data, no direction in the literature)."""
+    if data is None or literature not in ("up", "down", "none"):
+        return "–"
+    if literature == "none":
+        return "✓" if data == "none" else "–"
+    if data == "none":
+        return "–"
+    return "✓" if data == literature else "✗"
+
+
+def page_table(ds, md: pd.DataFrame, findings: pd.DataFrame | None = None,
+               refs: pd.DataFrame | None = None) -> tuple[pd.DataFrame, list]:
+    """The rows of a page's Literature tab and the reference keys they use. Empty when no disease is loaded."""
+    findings = load_findings() if findings is None else findings
+    refs = load_references() if refs is None else refs
+    sel = select(findings, ds.name, loaded_diseases(md))
+    rows, keys = [], []
+    for _, f in sel.iterrows():
+        c = check(ds, md, f, f["for"])
+        refkeys = [k for k in f["refs"].split(";") if k]
+        keys += refkeys
+        site = f" ({f['site']})" if f["site"] else ""
+        rows.append({
+            "Disease": f["for"] + (f" (from {f['disease']})" if f["related"] else ""),
+            "Finding": f["feature"],
+            "Literature": f"{ARROWS[f['direction']]} {COMPARISONS[f['comparison']]}{site}",
+            "This data": c["text"],
+            "Agree": agreement(f["direction"], c["direction"]),
+            "Evidence": f["evidence"],
+            "Sources": "; ".join(short_ref(refs, k) for k in refkeys),
+            "Note": f["note"],
+        })
+    return pd.DataFrame(rows), list(dict.fromkeys(keys))
+
+
+if __name__ == "__main__":
+    if "--bib" in sys.argv:
+        sys.stdout.write(to_bibtex(load_references()))
+    else:
+        problems = check_tables(load_findings(), load_references())
+        print("\n".join(problems) if problems else "literature tables: no problems")

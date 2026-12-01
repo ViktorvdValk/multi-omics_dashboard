@@ -10,6 +10,7 @@ import datasets as DS
 import skin_engine as E
 import skin_plots as P
 from views import _common as C
+from views import _literature as LV
 
 
 def missing_values_control(ds, key):
@@ -58,10 +59,14 @@ def render(ds, key, extra_tab=None, prepare=None):
                average=S.timepoint_mode == "average")
     box_levels, box_colors = (po["levels"], P.scale_colors(po["levels"])) if by_ls else (levels, colors)
 
-    names = ["Overview"] + ([extra_tab[0]] if extra_tab else []) + ["Profile", "Features", "Ordination", "Statistical analysis"]
+    names = ["Overview"] + ([extra_tab[0]] if extra_tab else []) + ["Profile", "Features", "Ordination",
+                                                                     "Statistical analysis", "Literature"]
     tabs = dict(zip(names, st.tabs(names)))
+    with tabs["Literature"]:
+        LV.tab(ds, md)
     with tabs["Overview"]:
         C.overview(md, int((mat > 0).any().sum()), f"{ds.feature_label.capitalize()}s")
+        LV.summary(ds, md)
         measured = (mat > 0).groupby(md["site"].values).mean().T.round(2)
         if (measured < 1).any().any():
             st.caption(f"Share of samples with a value above zero, per {ds.feature_label} and site "

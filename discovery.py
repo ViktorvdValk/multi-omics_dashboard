@@ -238,9 +238,9 @@ def read_raw(path: str, sheet=None) -> pd.DataFrame:
 # are on the 'Sample - NGID' sheet; reading sheet 0 (Investigation) gives junk rows.
 # The sample id used is the sheet's own 'sequencing_id' (the DS##NBD## id of the Biotaviz files), else the sample
 # identifier itself when it holds a DS##NBD## id:
-#   1806  CMD00304_DS01NBD94      -> strip the prefix        -> DS01NBD94
-#   1947  1394_DS01NBD95          -> strip the prefix        -> DS01NBD95
-# Any other id (e.g. a hex swab barcode 1393_25632A1B1) is kept as written: such a sample is matched on patient +
+#   1806  CMD00304_DS00NBD01      -> strip the prefix        -> DS00NBD01
+#   1947  1394_DS00NBD02          -> strip the prefix        -> DS00NBD02
+# Any other id (e.g. a hex swab barcode 1393_0000ABC01) is kept as written: such a sample is matched on patient +
 # site + timepoint only. Only the metadata file itself is read: no mapping table or other file is looked for.
 _DS_RE = re.compile(r"^DS\d+NBD\d+$", re.I)
 
@@ -250,7 +250,7 @@ def _bridged_id(raw: str) -> tuple[str, str]:
     s = str(raw).strip()
     if _DS_RE.match(s):
         return s.upper(), "as written"
-    # prefixed: CMD00304_DS01NBD94 / 1394_DS01NBD95
+    # prefixed: CMD00304_DS00NBD01 / 1394_DS00NBD02
     m = re.match(r"^[A-Za-z0-9]+_+(DS\d+NBD\d+)$", s, re.I)
     if m:
         return m.group(1).upper(), "prefix stripped"
@@ -335,7 +335,7 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
             site = "skin"
         else:
             site = ""
-        # patient number: the number after the study's own prefix (dual OUs like 1393_22_1394_13 carry both; see
+        # patient number: the number after the study's own prefix (dual OUs like 1393_901_1394_902 carry both; see
         # datasets.STUDY_ID_PREFIXES). An OU with only another study's number is a different numbering: no patient.
         subject = ""
         numbers = DS.study_numbers(ou)
@@ -348,6 +348,8 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
             subject = nums[-1] if nums else ou
         les = get("lesion_site").lower()
         lesion_status = _LESION_STATUS.get(les, _LESION_STATUS.get(les.split(" ")[0], ""))
+        nr = re.match(r"^(?:l|le|x)(\d+)$", les)                 # L1 / L2: the lesion number (L1 = most severe
+        lesion_nr = nr.group(1) if nr else ""                      # when the local severity values are equal)
         diag = get("diagnosis")
         lt = get("lesion_type")
         group, stage = _derive_group_stage(study, diag, lt)
@@ -358,6 +360,7 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
             "sample_id": ds, "raw_id": str(raw).strip(), "study": study, "subject": subject,
             "observation_unit": ou,                  # kept: it links a patient in two studies (datasets._link_persons)
             "site": site, "sample_source": get("sample_source"), "lesion_status": lesion_status,
+            "lesion_number": lesion_nr,
             "timepoint": get("visit") or get("sampling_time") or get("occ") or get("occasion"),
             "group": group, "stage": stage,
             "global_severity": get("global_severity"), "local_severity": local_sev,

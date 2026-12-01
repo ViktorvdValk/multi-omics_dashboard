@@ -1,0 +1,47 @@
+id,modality,disease,feature,measure,comparison,site,direction,evidence,refs,note
+skin-mf-staph,skin,MF,Staphylococcus,taxon:Staphylococcus,lesional_vs_nonlesional,,up,mixed,licht2024;salava2020;harkins2021,"S. aureus rose on plaques in a subgroup with worse event-free survival; other cohorts found no consistent difference (genus level here)"
+skin-mf-cuti,skin,MF,Cutibacterium,taxon:Cutibacterium,lesional_vs_nonlesional,,down,single study,licht2024,"C. acnes, S. epidermidis and S. hominis lower on patches and plaques"
+skin-mf-cuti-hv,skin,MF,Cutibacterium,taxon:Cutibacterium,lesional_vs_healthy,,down,single study,harkins2021,MF and Sézary skin lower than healthy volunteers
+skin-mf-coryne-hv,skin,MF,Corynebacterium,taxon:Corynebacterium,lesional_vs_healthy,,up,single study,harkins2021,C. tuberculostearicum and C. simulans higher on MF and Sézary skin
+skin-mf-alpha,skin,MF,Shannon diversity,derived:Shannon,lesional_vs_nonlesional,,none,several studies,licht2024;zhang2022,"lower on lesions in one study, not significant; no difference in a 39-patient cohort"
+skin-mf-staph-sev,skin,MF,Staphylococcus,taxon:Staphylococcus,with_local_severity,,up,single study,zhang2022,more erythema of the lesion went with more Staphylococcus
+skin-mf-cuti-sev,skin,MF,Cutibacterium,taxon:Cutibacterium,with_local_severity,,down,single study,zhang2022,pain and thick skin of the lesion went with less Cutibacterium (Propionibacterium)
+skin-mf-treat,skin,MF,Shannon diversity,derived:Shannon,over_treatment,,up,single study,hooper2022nbuvb,"rose in responders to narrowband UVB, while S. aureus fell (phototherapy: another treatment than in your study)"
+nose-mf-staph,skin,MF,Staphylococcus (nostril),taxon:Staphylococcus,patients_vs_healthy,nostril,none,single study,hooper2022nasal,no difference in nasal Staphylococcus; other genera shifted with skin disease burden
+nose-mf-alpha,skin,MF,Shannon diversity (nostril),derived:Shannon,patients_vs_healthy,nostril,none,single study,hooper2022nasal,nasal alpha diversity like that of healthy controls
+skin-pso-staph,skin,psoriasis,Staphylococcus,taxon:Staphylococcus,lesional_vs_healthy,,up,meta-analysis,chan2024;chang2018;langan2019;tett2017;yerushalmi2019;wu2025,S. aureus higher on psoriatic skin in a pooled re-analysis of 6 studies
+skin-pso-cuti,skin,psoriasis,Cutibacterium,taxon:Cutibacterium,lesional_vs_healthy,,down,meta-analysis,chan2024;chang2018;yerushalmi2019;wu2025,"C. acnes higher on healthy skin in the pooled analysis (Propionibacterium in older studies)"
+skin-pso-strep,skin,psoriasis,Streptococcus,taxon:Streptococcus,lesional_vs_healthy,,up,systematic review,yerushalmi2019,a trend across studies rather than a firm result
+skin-pso-coryne,skin,psoriasis,Corynebacterium,taxon:Corynebacterium,lesional_vs_healthy,,up,systematic review,yerushalmi2019;chan2024;wu2025,trend across studies; C. simulans higher in the pooled analysis
+skin-pso-alpha,skin,psoriasis,Shannon diversity,derived:Shannon,lesional_vs_healthy,,mixed,mixed,yerushalmi2019;chang2018;tett2017;wu2025,"lower in lesions in most older studies, higher in two cohorts"
+skin-pso-firm,skin,psoriasis,Firmicutes,taxon:Firmicutes|Bacillota,lesional_vs_nonlesional,,up,single study,langan2019,"Firmicutes up and Actinobacteria down, most marked in lesional skin (phylum level)"
+skin-pso-staph-nl,skin,psoriasis,Staphylococcus,taxon:Staphylococcus,nonlesional_vs_healthy,,up,single study,chang2018,non-lesional psoriatic skin is altered as well
+skin-pso-treat,skin,psoriasis,Firmicutes,taxon:Firmicutes|Bacillota,over_treatment,,down,single study,langan2019,the shift was partly reversed during systemic treatment
+gut-mf-alpha,gut,MF,Shannon diversity,derived:Shannon,patients_vs_healthy,gut,down,single study,hooper2022gut,"trended lower in CTCL, significantly lower in advanced disease"
+gut-mf-actino,gut,MF,Actinobacteria,taxon:Actinobacteria|Actinomycetota|Actinobacteriota,patients_vs_healthy,gut,down,single study,hooper2022gut,phylum lower in patients
+gut-mf-anaerotruncus,gut,MF,Anaerotruncus,taxon:Anaerotruncus,patients_vs_healthy,gut,down,single study,hooper2022gut,genus lower in patients
+gut-mf-lacto,gut,MF,Lactobacillaceae,,with_global_severity,gut,down,several studies,hooper2022gut;nguyen2024,"lower with high skin disease burden, and in patients (family level: not computed from genus data)"
+gut-pso-alpha,gut,psoriasis,Shannon diversity,derived:Shannon,patients_vs_healthy,gut,mixed,systematic review,sikora2020;hidalgo2019;scher2015,lower in several cohorts; half of the studies in the review found no change
+gut-pso-bacteroidetes,gut,psoriasis,Bacteroidetes,taxon:Bacteroidetes|Bacteroidota,patients_vs_healthy,gut,down,systematic review,sikora2020;chen2018;huang2019;deicas2020,lower in psoriasis in at least two studies
+gut-pso-firmicutes,gut,psoriasis,Firmicutes,taxon:Firmicutes|Bacillota,patients_vs_healthy,gut,up,systematic review,sikora2020;chen2018;huang2019;deicas2020,higher in psoriasis in at least two studies
+gut-pso-bacteroides,gut,psoriasis,Bacteroides,taxon:Bacteroides,patients_vs_healthy,gut,down,several studies,codoner2018;deicas2020,lower in psoriasis
+gut-pso-faecali,gut,psoriasis,Faecalibacterium,taxon:Faecalibacterium,patients_vs_healthy,gut,up,several studies,deicas2020;zhang2021,"higher in two cohorts, although often described as a depleted anti-inflammatory genus"
+gut-pso-akk,gut,psoriasis,Akkermansia,taxon:Akkermansia,patients_vs_healthy,gut,mixed,mixed,codoner2018;scher2015,higher in one psoriasis cohort; lower in psoriatic arthritis
+gut-pso-sev,gut,psoriasis,Shannon diversity,derived:Shannon,with_global_severity,gut,down,single study,deicas2020,lower in moderate-to-severe than in mild psoriasis
+cer-mf-chain,ceramides,MF,Mean carbon number,"derived:Mean carbon number, non-EO",lesional_vs_nonlesional,,down,single study,mergen2026,"shorter chains and a changed class composition in early-stage MF lesions, with impaired barrier"
+cer-mf-treat,ceramides,MF,Mean carbon number,"derived:Mean carbon number, non-EO",over_treatment,,up,single study,mergen2026,moved toward healthy skin in responders to chlormethine gel
+cer-pso-total,ceramides,psoriasis,Total ceramides,derived:Total ceramides (ln),lesional_vs_nonlesional,,down,several studies,rousel2024exd;koyano2010,lower in lesional skin
+cer-pso-chain,ceramides,psoriasis,Mean carbon number,"derived:Mean carbon number, non-EO",lesional_vs_nonlesional,,down,several studies,rousel2024exd;rousel2024jlr,"shorter chains and more monounsaturated ceramides in lesions, linked to barrier loss"
+cer-pso-ns,ceramides,psoriasis,% NS,derived:% NS,lesional_vs_healthy,,up,several studies,koyano2010;motta1993,sphingosine-based classes higher
+cer-pso-as,ceramides,psoriasis,% AS,derived:% AS,lesional_vs_healthy,,up,several studies,koyano2010;motta1993,sphingosine-based classes higher
+cer-pso-eos,ceramides,psoriasis,% EOS,derived:% EOS,lesional_vs_healthy,,down,several studies,motta1993;motta1994;koyano2010,acyl-ceramide EOS lower in plaques
+cer-pso-np,ceramides,psoriasis,% NP,derived:% NP,lesional_vs_healthy,,down,several studies,koyano2010;motta1993,phytosphingosine classes lower
+cer-pso-nl,ceramides,psoriasis,Total ceramides,derived:Total ceramides (ln),nonlesional_vs_healthy,,mixed,mixed,rousel2024exd;koyano2010,"like healthy skin in one LC-MS study, lower in another"
+cer-pso-treat,ceramides,psoriasis,Mean carbon number,"derived:Mean carbon number, non-EO",over_treatment,,up,single study,rousel2024jlr,"normalised under guselkumab (anti-IL-23), not under placebo (randomised trial)"
+cer-ad-chain,ceramides,AD,Mean carbon number,"derived:Mean carbon number, non-EO",nonlesional_vs_healthy,,down,single study,janssens2012,"more very short ceramides in non-lesional atopic skin, with worse barrier"
+en-pso-succ,energy,psoriasis,Succinate,metabolite:Succinate,lesional_vs_healthy,,up,single study,wu2025,"higher in psoriatic skin samples, with fumarate and citrate"
+en-pso-fum,energy,psoriasis,Fumarate,metabolite:Fumarate,lesional_vs_healthy,,up,single study,wu2025,higher in psoriatic skin samples
+en-pso-cit,energy,psoriasis,Citrate (not in this panel),,with_global_severity,,up,single study,zhu2026,rose with PASI and BSA in lesional biopsies; worsened psoriasis-like disease in mice
+en-pso-akg,energy,psoriasis,alpha-ketoglutarate (not in this panel),,patients_vs_healthy,plasma,up,single study,armstrong2014,higher in serum (pilot: 10 patients and 10 controls)
+en-pso-nl,energy,psoriasis,Skin metabolome,,nonlesional_vs_healthy,,none,single study,pohla2020,non-lesional skin like healthy skin; lesional changes reflect proliferation
+en-vit-succ,energy,vitiligo,Succinate,metabolite:Succinate,lesional_vs_nonlesional,,up,single study,kang2026,"higher in suction blister fluid of lesional skin; activates T cells through SUCNR1"

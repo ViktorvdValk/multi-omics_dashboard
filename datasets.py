@@ -13,10 +13,10 @@ only; see "the metadata file" below for how samples are matched to its rows.
 
 How samples of different modalities are matched: study + patient + timepoint.
     patient    "<study>|<subject>". Ids are trimmed and '12.0' / '012' become '12'. If a table writes the
-               subject differently from the metadata file (e.g. '53_AN' vs '53'), match_subjects()
+               subject differently from the metadata file (e.g. '902_XY' vs '902'), match_subjects()
                finds the rule that matches most patients and reports it.
     timepoint  every dataset keeps its own raw label; timepoint_map() proposes a canonical visit
-               (baseline / mid / follow-up) per dataset, study and raw label, editable in Data setup.
+               (baseline / mid / mid2 / follow-up) per dataset, study and raw label, editable in Data setup.
     site       lesional / non-lesional / nostril / gut / blister / plasma ... is never averaged.
 
 Zeros and missing values (concentration tables): a zero is read as "below the detection limit", not as a
@@ -40,10 +40,12 @@ MD_COLS = ["study", "sample", "patient", "site", "group", "severity", "skin_type
 # location codes of a patient's second, less severe lesion in the concentration tables (first lesion: l1 / x1 / tl)
 SECOND_LESION_CODES = {"x2", "le2", "l2", "lesional-2", "lesional2"}
 SKIN_SITES = ("non-lesional", "lesional", "healthy", "nostril")
-CANONICAL_TIMEPOINTS = list(E.TIMEPOINT_ORDER)            # baseline, mid, follow-up
+CANONICAL_TIMEPOINTS = list(E.TIMEPOINT_ORDER)            # screening, baseline, mid, mid2, follow-up
 # Authoritative study-specific timepoint label -> canonical visit mapping (overrides the auto-guess).
-# Labels are the file's own codes. 1947: 2=pre, 61/62=mid, 99=post. 1806: 0=pre, 28=mid, 111/112=post. 2230: 1=pre.
+# Labels are the file's own codes. 1947: 2=pre, 61/62=mid, 99=post; skin microbiome visit1 / visit2 / visit2.1 /
+# visit99. 1806: 0=pre, 28=mid, 111/112=post. 2230: 1=pre. See docs/study_design.md ("Timepoints").
 TIMEPOINT_OVERRIDES = {
+    ("1947", "visit1"): "baseline", ("1947", "visit2"): "mid", ("1947", "visit2.1"): "mid2", ("1947", "visit99"): "follow-up",
     ("1947", "2"): "baseline", ("1947", "61"): "mid", ("1947", "62"): "mid", ("1947", "99"): "follow-up",
     ("1806", "-14"): "screening", ("1806", "0"): "baseline", ("1806", "28"): "mid", ("1806", "111"): "follow-up", ("1806", "112"): "follow-up",
     ("2230", "1"): "baseline", ("2230", "2"): "follow-up",
@@ -321,7 +323,9 @@ def abundance_dataset(name, label, tidy, notes, feature_label) -> Dataset:
 
 def rank_lesions(md: pd.DataFrame) -> pd.Series:
     """lesion_rank (1 = most severe) of the lesional samples within patient and timepoint: by local severity
-    (highest first) when the lesions have one, otherwise by the rank already given. NaN for other sites."""
+    (highest first) when the lesions have one; equal values, or none, by the rank already given (the lesion
+    number: L1 before L2). NaN for other sites."""
+    import load_studies as L
     rank = pd.to_numeric(md["lesion_rank"], errors="coerce").copy()
     les = md["site"].eq("lesional")
     if not les.any():
@@ -332,7 +336,7 @@ def rank_lesions(md: pd.DataFrame) -> pd.Series:
         if len(idx) < 2:
             rank.loc[idx] = 1.0
         elif sev.loc[idx].notna().all() and sev.loc[idx].nunique() > 1:
-            rank.loc[idx] = sev.loc[idx].rank(ascending=False, method="min")
+            rank.loc[idx] = L.severity_rank(sev.loc[idx], rank.loc[idx])
         else:
             rank.loc[idx] = rank.loc[idx].fillna(1.0).rank(method="min")
     return rank
@@ -466,7 +470,8 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
     site = status.where(status.ne(""), compartment).mask(compartment.eq("gut"), "gut")
     site = site.mask(site.isin(E.HEALTHY_LABELS), "healthy")
     raw_tp = norm_timepoint(get("timepoint"))
-    rows_for_rank = m.assign(timepoint=raw_tp.astype(object).where(raw_tp.notna(), "").astype(str))
+    rows_for_rank = m.assign(timepoint=raw_tp.astype(object).where(raw_tp.notna(), "").astype(str),
+                             lesion_number=L.lesion_numbers(m, _text(get("lesion_status"))))   # L1 / X2 / ...
     site, lesion_rank, _, rank_notes = L.rank_lesions(rows_for_rank, patient, site.astype(object), "metadata")
     notes += [n.replace("load_studies.py", "load_studies.py (metadata file)") for n in rank_notes]
 
@@ -515,19 +520,20 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
         notes.append(f"[metadata] {int(dup.sum())} rows share a sample_id within a study (e.g. "
                      f"{rows.loc[dup, 'sample_id'].iloc[0]}); those samples are matched on patient, site and timepoint")
     rows["id_unique"] = rows["sample_id"].ne("") & ~dup
-    notes.insert(0, f"[metadata] {path}: {len(rows)} rows, {len(patients)} patients in studies "
+    label = "the combined metadata (in memory)" if isinstance(path, pd.DataFrame) else path   # never print a table
+    notes.insert(0, f"[metadata] {label}: {len(rows)} rows, {len(patients)} patients in studies "
                     f"{', '.join(sorted(rows['study'].unique()))}. Group, severity, PASI, global and local severity, "
                     f"skin type and body site of every dataset come from this file only.")
-    return MetadataReference(str(path), rows, patients, notes, persons=persons)
+    return MetadataReference(str(label), rows, patients, notes, persons=persons)
 
 
-# columns that can hold an id with the numbers of several studies ('1393_22_1394_13')
+# columns that can hold an id with the numbers of several studies ('1393_901_1394_902')
 ID_LINK_COLUMNS = ("subject", "observation_unit", "observation_unit_identifier")
 
 
 def _link_persons(m: pd.DataFrame, study: pd.Series, patient: pd.Series) -> tuple[dict, list]:
     """{patient: person} for the patients who are in more than one study: a metadata row whose subject or observation
-    unit holds the numbers of two studies ('1393_22_1394_13') links its own patient to the patients those numbers
+    unit holds the numbers of two studies ('1393_901_1394_902') links its own patient to the patients those numbers
     stand for (2230|22 and 1947|13). Links are only made between studies: two patients of the SAME study in one
     person means the ids contradict each other; such a group is not linked and is listed in the notes."""
     parent = {}
@@ -677,7 +683,14 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
             study, patient, site = str(md.at[i, "study"]), str(md.at[i, "patient"]), str(md.at[i, "site"])
             row, how = None, None
 
-            def key_match(exclude=""):
+            def agree(rows):
+                """the rows give the same local severity, skin type and body site"""
+                return (pd.to_numeric(rows["local_severity"], errors="coerce").nunique(dropna=False) <= 1
+                        and bool((rows[["skin_type", "body_site"]].nunique(dropna=False) <= 1).all()))
+
+            def key_match(exclude="", count=True):
+                """count=False: only skin type / body site are looked for (the sample has its own local
+                severity), so a lesion that cannot be told apart is not a sample without local severity."""
                 nonlocal ambiguous, no_lesion
                 row, how = None, None
                 cand = by_key.get((study, patient, site, tp[i]))
@@ -685,7 +698,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                     cand = cand[cand["sample_id"].ne(exclude)]
                     cand = cand if len(cand) else None
                 if cand is not None and len(cand) == 1 and site == "lesional" and own_rank[i] > 1:
-                    no_lesion += 1                         # lesion 2 of the table; the metadata file has one lesion
+                    no_lesion += count                     # lesion 2 of the table; the metadata file has one lesion
                 elif cand is not None and len(cand) == 1:
                     row, how = cand.iloc[0], "patient + site + timepoint"
                 elif cand is not None and site == "lesional":
@@ -693,13 +706,19 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                     # severe. A sample without its own lesion number (e.g. a blister) is matched to the
                     # most severe lesion (rank 1).
                     hit = cand[pd.to_numeric(cand["lesion_rank"], errors="coerce") == own_rank[i]]
+                    if len(hit) > 1 and agree(hit):        # the same lesion in several metadata files (e.g. the
+                        hit = hit.iloc[:1]                 # microbiome and the ceramide metadata): one if they agree
                     if len(hit) == 1:
                         row, how = hit.iloc[0], "patient + site + timepoint + lesion number"
                     elif own_rank[i] <= 1 and pd.to_numeric(cand["local_severity"], errors="coerce").notna().any():
                         sc = pd.to_numeric(cand["local_severity"], errors="coerce")
-                        row, how = cand.loc[sc.idxmax()], "patient + site + timepoint + most severe lesion"
+                        top = cand[sc.eq(sc.max())]        # equal values: the lowest lesion number (L1)
+                        top = top.loc[pd.to_numeric(top["lesion_rank"], errors="coerce").fillna(np.inf).idxmin()]
+                        row, how = top, "patient + site + timepoint + most severe lesion"
+                    elif agree(cand):                      # lesions with the same values: either one gives them
+                        row, how = cand.iloc[0], "patient + site + timepoint (lesions with equal values)"
                     else:
-                        ambiguous += 1
+                        ambiguous += count
                 elif cand is not None:                     # several rows of one site: use what they agree on
                     same = cand[["skin_type", "body_site"]].nunique(dropna=False) <= 1
                     row = pd.Series({"sample_id": "", "local_severity": np.nan,
@@ -717,7 +736,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                 fields = [c for c in ("local_severity", "skin_type", "body_site") if blank(row.get(c))
                           and (c != "local_severity" or site == "lesional")]
                 if fields:
-                    extra, how2 = key_match(exclude=row["sample_id"])
+                    extra, how2 = key_match(exclude=row["sample_id"], count="local_severity" in fields)
                     got = [c for c in fields if extra is not None and not blank(extra.get(c))]
                     if got:
                         row = row.copy()
@@ -775,14 +794,14 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
 # =============================================================== matching patients across files
 # A patient is study + number: number 27 in 2230 and number 27 in 1947 can be two different people, so a number is
 # only ever compared within its own study. A patient in two studies carries a number of each, written after that
-# study's prefix (its study number or its protocol number): '1393_22_1394_13' = 2230 patient 22 = 1947 patient 13.
+# study's prefix (its study number or its protocol number): '1393_901_1394_902' = 2230 patient 901 = 1947 patient 902.
 STUDY_ID_PREFIXES = {"2230": ("2230", "1393"), "1947": ("1947", "1394"), "1806": ("1806", "CMD00304")}
 _PREFIX_STUDY = {p.upper(): s for s, prefixes in STUDY_ID_PREFIXES.items() for p in prefixes}
 
 
 def study_numbers(text) -> dict:
     """{study: patient number} of every '<study prefix>_<number>' in an id (leading zeros dropped).
-    '1393_22_1394_13' -> {'2230': '22', '1947': '13'}; '1806_058' -> {'1806': '58'}; '58_AU' -> {}."""
+    '1393_901_1394_902' -> {'2230': '901', '1947': '902'}; '1806_0903' -> {'1806': '903'}; '903_XY' -> {}."""
     tokens = re.findall(r"[A-Za-z0-9]+", str(text))
     out = {}
     for i, t in enumerate(tokens):
@@ -791,7 +810,7 @@ def study_numbers(text) -> dict:
             continue
         for u in tokens[i + 1:]:
             other = _PREFIX_STUDY.get(re.sub(r"^CHDR", "", u.upper()))
-            if other == study:                         # '2230_1393_22': both prefixes of one study
+            if other == study:                         # '2230_1393_901': both prefixes of one study
                 continue
             if other is None and u.isdigit():
                 out.setdefault(study, u.lstrip("0") or "0")
@@ -800,7 +819,7 @@ def study_numbers(text) -> dict:
 
 
 def own_subject(subject, study) -> str:
-    """The patient number of `study` in an id that carries study prefixes ('1393_22_1394_13' in 2230 -> '22'), so
+    """The patient number of `study` in an id that carries study prefixes ('1393_901_1394_902' in 2230 -> '901'), so
     one person written both ways is one patient; any other id is returned unchanged."""
     number = study_numbers(subject).get(str(study))
     return subject if number is None else number
@@ -808,9 +827,9 @@ def own_subject(subject, study) -> str:
 
 def _subject_keys(subject: str, study: str) -> dict:
     """Ways to read a subject id: as written, or the first / last number in it (leading zeros dropped).
-    An id with study prefixes is read by the number after the study's OWN prefix only ('1393_22_1394_13' in 2230 ->
+    An id with study prefixes is read by the number after the study's OWN prefix only ('1393_901_1394_902' in 2230 ->
     22); an id that holds only another study's number gets no number at all, so it is never linked to a patient of
-    this study with the same number. A leading study number is removed first ('1806_058' -> '058')."""
+    this study with the same number. A leading study number is removed first ('1806_0903' -> '0903')."""
     out = {"as written": subject}
     numbers = study_numbers(subject)
     if study in numbers:
@@ -829,8 +848,8 @@ def _subject_keys(subject: str, study: str) -> dict:
 def match_subjects(ds: Dataset, reference: dict) -> list:
     """Rewrite ds patient keys to the subject ids of the metadata file (reference: {study: set of ids}).
     Per study, every combination of reading rules (as written / first number / last number, on both sides) is
-    tried and the one that links most patients is used, e.g. '58_AU' -> 58 = '1806_058'. Several spellings of
-    one number (58_AU, 58_AX) are taken as the same person; a number that fits two subjects is left unmatched."""
+    tried and the one that links most patients is used, e.g. '903_XY' -> 903 = '1806_0903'. Several spellings of
+    one number (903_XY, 903_XZ) are taken as the same person; a number that fits two subjects is left unmatched."""
     notes = []
     parts = ds.md["patient"].str.split("|", n=1, expand=True)
     new = ds.md["patient"].copy()
@@ -951,11 +970,15 @@ def _guess(labels) -> dict:
 SAME_FILE = ("skin", "gut")        # datasets whose timepoint labels come from the same metadata file
 
 
-def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: MetadataReference | None = None
-                  ) -> pd.DataFrame:
+def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: MetadataReference | None = None,
+                  one_metadata_file: bool = True) -> pd.DataFrame:
     """Proposed mapping (dataset, study, raw label) -> canonical timepoint, one row per label in use.
-    Skin and gut labels come from one metadata file and share a mapping per study; every other table is read
-    on its own, because its labels (0/1/2, 1/3, ...) need not mean the same as another file's.
+    one_metadata_file=True (manual loading): skin and gut labels come from one metadata file and share a mapping
+    per study, with the metadata file's other labels. False (data drive): every data file has its own metadata
+    file, so every dataset is proposed on its own labels, and a label of the metadata that no microbiome sample
+    uses takes the proposal of the dataset of that study that uses the same label (the codes of the ceramide and
+    energy files are not mixed with the microbiome labels). Every other table is read on its own, because its
+    labels (0/1/2, 1/3, ...) need not mean the same as another file's.
     `saved` rows override the proposal. Labels of the metadata file that no microbiome sample uses get rows of
     their own ('Metadata file'): they set the timepoint of the metadata rows other datasets are matched to."""
     counts = {}
@@ -970,13 +993,16 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
         for (study, label), k in ref.rows.groupby(["study", raw.values]).size().items():
             if not any((n, study, str(label)) in counts for n in SAME_FILE):
                 counts[("_metadata", study, str(label))] = int(k)
-    same_file = SAME_FILE + ("_metadata",)
+    same_file = SAME_FILE + ("_metadata",) if one_metadata_file else ()
     rows = []
     for study in sorted({k[1] for k in counts}):
         sets = {n: {k[2] for k in counts if k[0] == n and k[1] == study} for n in labels_of}
         shared = _guess(sorted(set().union(*[sets[n] for n in same_file if n in sets])))
-        for n, labels in sets.items():
+        proposed = {}                                            # label -> timepoint proposed for another dataset
+        for n, labels in sorted(sets.items(), key=lambda kv: kv[0] == "_metadata"):    # the metadata last
             guess = shared if n in same_file else _guess(sorted(labels))
+            if n == "_metadata" and not one_metadata_file:
+                guess = {**guess, **{l: proposed[l] for l in labels if l in proposed}}
             # TIMEPOINT_OVERRIDES are written per study, not per file. Use them only for a file whose labels they
             # cover completely: a file with other codes (e.g. occ 1 / 2 / 3) is read on its own, otherwise one
             # override ('2' = baseline in 1947) could put two of its visits on the same timepoint.
@@ -984,6 +1010,8 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
             covered = bool(real) and all(_override_timepoint(study, l) for l in real)
             for label in sorted(labels, key=lambda l: (l != NO_LABEL, E._natural_key(l))):
                 tp = (_override_timepoint(study, label) if covered else None) or guess.get(label, "baseline")
+                if n != "_metadata":
+                    proposed.setdefault(label, tp)
                 rows.append({"dataset": labels_of[n], "study": study, "label in file": label,
                              "samples": counts[(n, study, label)], "timepoint": tp})
     tab = pd.DataFrame(rows)
