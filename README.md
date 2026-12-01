@@ -34,6 +34,12 @@ CHDR1806_SKINERGY_PSORIASIS/
   succinate / fumarate / malate / isocitrate columns = energy metabolism; a ceramide column or ceramide
   names (`Cer[NS]`, `Cer 34:1;O2` ...) = ceramides. The folder name is not used, so the modality folders
   can have any name. Change the modality or part in the list if it is wrong; "skip" files are not loaded.
+  The modalities, and how each is recognised and loaded, are in `modalities/` (one file each; a new modality is
+  a new file there, see `modalities/README.md`).
+- **New data comes in through the drive only**: put its data and metadata files in a study folder as above (a new
+  `CHDR<study>_...` folder for a new study). A new study of a known modality loads at once (Data setup says it is
+  not in `studies.toml` yet); files of a new modality are listed as not recognised until it is added.
+  `intake.py` lists what is new and drafts the `studies.toml` block and dataset cards (`intake/README.md`).
 - **Skin or gut** is taken from the metadata `site` of every sample (the sample columns of a Biotaviz
   file are metadata `sample_id`s). The file name (`skin`, `swab`, `gut`, `faeces`, `FC`, `stool` ...) is
   only a check: a sample whose metadata site disagrees with its file name is flagged. Energy: "blister"
@@ -131,7 +137,7 @@ non-lesional, healthy, nostril, gut, plasma) are never averaged: each is its own
   patient 27 of 1947 are two patients, even if they are the same number. A patient in two studies carries a
   number of each after the study's prefix (`1393_901_1394_902` = 2230 patient 901 = 1947 patient 902); each study
   uses its own number, and an id with only another study's number is never linked to a patient of this study.
-  The prefixes (study number and protocol number) are in `datasets.STUDY_ID_PREFIXES`.
+  The prefixes (study number and protocol number) are in `studies.toml` (`id_prefixes`).
 - **A person in two studies.** Such an id (in the metadata `subject` or NGID observation unit) also links the two
   study patients to one person (Loading notes: "person(s) are in more than one study"). Analysed per study (the
   default) nothing changes. When studies are pooled ("pooled, adjusted for study", Compare by: study, the
@@ -142,8 +148,8 @@ non-lesional, healthy, nostril, gut, plasma) are never averaged: each is its own
   differently from the metadata file (`902_XY` vs `902`), the rule that matches most patients of a
   study is used and reported under "Loading notes" on the Data setup page. Check that note.
 - **Timepoint.** Every file keeps its own labels. On the Data setup page each label is assigned to
-  `baseline`, `mid`, `mid2` (a second visit between mid and follow-up, e.g. 1947 `visit2.1`) or
-  `follow-up`. The proposal takes the earliest label of a study as baseline and
+  `baseline`, `mid`, `mid2` (a second visit between mid and follow-up, e.g. 1947 `visit2.1`),
+  `follow-up` or `follow-up2` (a second visit after follow-up, e.g. 1806 energy `112`). The proposal takes the earliest label of a study as baseline and
   the latest as follow-up; a blank or `nvt` label is baseline. Edit the table where the proposal is
   wrong (a file with only two of three visits cannot be read automatically) and click
   "Apply timepoint mapping". Your choices are saved in `timepoint_map.csv` next to `app.py`.
@@ -186,9 +192,19 @@ number is used as written; it must mean the same thing for every ceramide in the
   A patient's blister without a label is kept apart as "blister (patient, no site label)". Without a
   `Site` column all blisters stay one site, "blister".
   Ratios you define (for example succinate / fumarate) are added as summary indices.
+- **Response / Cross-disease / Subtypes tabs** (every single-modality page where they apply; exploratory, on all
+  samples of the dataset): responders against non-responders (response per patient from the disease's score and
+  rule in `studies.toml`; features at baseline and their change, Mann-Whitney U with Benjamini-Hochberg q);
+  each disease against healthy volunteers and which features are shared, specific or opposite between diseases;
+  clusters of patients (k-means on principal components) and how they relate to disease, severity and response.
+- **SKINERGY drafts** (`docs/skinergy.md`): pages for transcriptomics, proteomics, lipidomics, plasma metabolomics,
+  MALDI-MSI and spatial cell-type tables appear when such data is loaded. Their loaders are drafts, tested on the
+  synthetic drive of `make_demo_skinergy.py` only.
 - **Integrated analysis**: ordinations of several spaces side by side, coloured by any metadata
   variable or by a variable of another modality; Procrustes and Mantel tests between spaces; a
-  combined space of several modalities that can be saved and compared with the others.
+  combined space of several modalities that can be saved and compared with the others. The **Integration
+  approach** presets select the views of SKINERGY's three approaches: lesional site biology, systemic effects
+  (lesional skin with blood and plasma), cross-disease (coloured by group).
 - **Subset explorer**: pick the samples of one dataset, narrow them down with criteria (for example
   local severity = 8, or disease group is MF), then (1) plot that dataset as an ordination of the
   selected samples coloured by any variable, or (2) plot two variables against each other. A variable
@@ -220,8 +236,9 @@ number is used as written; it must mean the same thing for every ceramide in the
 ## Files
 
 ```
-app.py               navigation
-discovery.py         drive scan, modality recognition, combining metadata files
+app.py               navigation (one page per dataset of every modality)
+modalities/          one file per modality: recognition, parts, loader, its dataset(s) and page (see its README)
+discovery.py         drive scan (recognition by modalities/), combining metadata files
 views/               one file per page (+ _common.py, _omics.py shared helpers)
 datasets.py          common data model, matching of patients / sites / timepoints
 load_studies.py      microbiome loader
@@ -233,12 +250,26 @@ analysis.py          statistics and figures for ceramides and metabolites
 integration.py       views, distances, combined spaces, Procrustes / Mantel / association tests
 explore.py           variables and criteria of the Subset explorer
 make_demo_data.py    synthetic demo data (manual layout; --drive: a data drive from demo_spec.toml)
+make_demo_skinergy.py synthetic SKINERGY-like drive (study 9001): every draft modality, invented effects
+omics_loaders.py     DRAFT loaders for SKINERGY's modalities (assumed formats in its header)
+signatures.py        gene / protein signature scores (type 2, IL-17, interferon, B cell, barrier ...)
+response.py          response per patient (studies.toml rules); responders vs non-responders
+crossdisease.py      each disease vs healthy volunteers; shared, specific and opposite features
+subtypes.py          clusters of patients (candidate endotypes)
 literature.py        published findings per modality and disease, and the descriptive check against the data
-literature/          overview.md (literature overview), findings.csv, references.csv (see literature/README.md)
+literature/          overview.md, skinergy.md (literature overviews), findings.csv, references.csv (see literature/README.md)
 overview.py          Data setup overview: study cards, patients per study / group / modality, modality overlap
 demo_spec.toml       what the demo drive looks like: rounded values only (see its header, tasks/0002)
+studies.toml         the rules per study and disease (timepoints, id prefixes, diseases); study_config.py reads it
+guards.py            privacy checks for files that may leave myDRE (no ids, dates, file names or paths)
+cards.py             dataset cards for new data: draft from a file, check (see intake/README.md)
+intake.py            what is new on the drive: studies.toml blocks for new studies, card drafts for new modalities
+intake/              one dataset card per new dataset; example/card.toml from the demo drive; FAIR.md
+fair_isa.py          optional ISA-Tab copy of a NEW dataset, on request, to output\ (the dashboard never reads it)
+vocabulary.toml      checked ontology terms for the ISA-Tab copy
 AGENTS.md            rules for the coding agents
-docs/                study_design.md (facts about the studies), decisions.md (choices made and why)
+docs/                study_design.md (facts about the studies), decisions.md (choices made and why),
+                     skinergy.md (the plan for SKINERGY's data)
 tasks/               one file per change, with its report (see tasks/README.md)
 tests/               tests on synthetic data: hermes\python.cmd -m pytest tests
 ```

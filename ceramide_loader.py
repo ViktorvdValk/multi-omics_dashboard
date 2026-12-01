@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 import datasets as DS
+import modalities as R
 
 FEATURE_ALIASES = ("ceramide", "ceramides", "lipid", "lipid_species", "species", "analyte", "compound",
                    "feature", "variable", "parameter")
@@ -95,7 +96,7 @@ def ceramide_dataset(raw) -> DS.Dataset:
         parts.append(t)
         notes += [x.replace("[ceramides]", f"[ceramides] {label}:") if label and len(tables) > 1 else x for x in n]
     tidy = pd.concat(parts, ignore_index=True, sort=False)
-    ds = DS.abundance_dataset("ceramides", "Ceramides", tidy, notes, "ceramide")
+    ds = DS.abundance_dataset("ceramides", R.label("ceramides"), tidy, notes, "ceramide")
     ds.feature_info = feature_info(ds.mat.columns)
     unknown = int((ds.feature_info["cer_class"] == "unknown").sum())
     if unknown:

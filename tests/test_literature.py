@@ -15,7 +15,7 @@ def test_the_tables_keep_their_rules():
 
 
 def test_overview_and_references_cite_each_other():
-    text = (LIT.FOLDER / "overview.md").read_text(encoding="utf-8")
+    text = "".join((LIT.FOLDER / f).read_text(encoding="utf-8") for f in ("overview.md", "skinergy.md"))
     cited = set(re.findall(r"\*\*([a-z]+\d{4}[a-z]*)\*\*", text))
     refs = set(LIT.load_references().index)
     assert cited - refs == set()                                   # every key in the overview has a reference
@@ -34,7 +34,7 @@ def test_check_tables_catches_mistakes():
 
 def test_a_modality_without_findings_for_a_disease_shows_related_diseases():
     sel = LIT.select(LIT.load_findings(), "energy", ["MF"])
-    assert len(sel) and sel["related"].all() and set(sel["disease"]) <= set(LIT.RELATED["MF"])
+    assert len(sel) and sel["related"].all() and set(sel["disease"]) <= set(LIT.related("MF"))
     own = LIT.select(LIT.load_findings(), "skin", ["MF"])
     assert len(own) and not own["related"].any() and set(own["disease"]) == {"MF"}
 

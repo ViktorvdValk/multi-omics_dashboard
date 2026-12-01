@@ -120,6 +120,22 @@ def render():
         if v.note:
             st.warning(v.note)
 
+    approach = st.selectbox("Integration approach", ["free choice"] + list(I.APPROACHES), key="int_approach",
+                            help="The three approaches of the SKINERGY integration framework. Choosing one selects "
+                                 "its views below; you can still change them.")
+    if approach != "free choice":
+        st.caption(I.APPROACHES[approach])
+        if st.session_state.get("int_approach_applied") != approach:
+            preset = [n for n in I.approach_views(views, approach) if n in spaces]
+            st.session_state["int_spaces"] = preset[:4]
+            st.session_state["int_parts"] = preset
+            if I.APPROACH_COLOUR.get(approach) in meta:
+                st.session_state["int_csource"] = "Metadata"
+                st.session_state["int_cmeta"] = I.APPROACH_COLOUR[approach]
+            st.session_state["int_approach_applied"] = approach
+    else:
+        st.session_state["int_approach_applied"] = None
+
     spec = _colour_picker(views, spaces, meta)
     colour, label = I.get_variable(spec, views, spaces, meta)
     imputations = tuple(ds.imputation for ds in datasets.values())

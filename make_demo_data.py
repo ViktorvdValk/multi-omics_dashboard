@@ -27,12 +27,14 @@ Every patient has a hidden 'inflammation' score that shifts lesional skin (Staph
 """
 import itertools
 import os
-import re
 import sys
 import tomllib
 
 import numpy as np
 import pandas as pd
+
+import guards as G
+import study_config as SC
 
 SKIN = ["Cutibacterium", "Staphylococcus", "Corynebacterium", "Streptococcus", "Micrococcus", "Moraxella",
         "Dolosigranulum", "Lawsonella", "Acinetobacter", "Pseudomonas"]
@@ -213,18 +215,8 @@ SPEC_SCHEMA = {
     "quirks": {"empty_header_cell": "bool", "hex_barcode_rows": "bool", "skin_row_without_lesion_status": "bool",
                "tied_lesion_scores": "bool"},
 }
-_LABEL_OK = re.compile(r"^(?:[A-Za-z][A-Za-z0-9 .+\-]{0,29}|-?\d{1,3}(?:\.\d)?)$")
-_ID_LIKE = re.compile(r"\d{4,}|_|DS\d+NBD|[\\/:]|\.(?:xlsx?|csv|tsv|txt)$", re.I)
-# the shapes of ids, dates, file names and paths, searched in the whole text of demo_spec.toml (comments too)
-_ID_IN_TEXT = [
-    re.compile(r"DS\d+NBD", re.I),                          # sequencing ids
-    re.compile(r"(?<![\w])(?:1393|1394)_\w|CMD\d{3,}|TES\d{3,}", re.I),   # NGID / LCAB ids
-    re.compile(r"(?<![\w.])\d{1,4}_[A-Za-z]{2}(?![\w])"),       # subject id with initials
-    re.compile(r"(?<![\w])(?=[0-9A-F]*\d)(?=[0-9A-F]*[A-F])[0-9A-F]{8,}(?![\w])", re.I),   # hex swab barcodes
-    re.compile(r"(?<![\w.])\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?![\w])|(?<!\d)(?:19|20)\d{2}-\d{2}-\d{2}"),   # dates
-    re.compile(r"\w\.(?:xlsx?|csv|tsv|txt|biom)(?![\w])", re.I),    # file names
-    re.compile(r"[A-Za-z]:\\|\\\\|/mnt/|/home/|/Users/|myDRE[\\/]", re.I),   # paths
-]
+_LABEL_OK, _ID_LIKE = G.LABEL_OK, G.ID_LIKE          # the rules of labels and ids: guards.py
+_ID_IN_TEXT = G.ID_IN_TEXT
 
 
 def load_spec(path=None) -> dict:
@@ -237,8 +229,7 @@ def check_spec_file(path=None) -> list:
     shaped like an id, a date, a file name or a path. Like check_spec, a problem names the place, never the value."""
     with open(path or SPEC_FILE, encoding="utf-8") as fh:
         text = fh.read()
-    problems = [f"line {n}, column {m.start() + 1}: looks like an id, a date, a file name or a path"
-                for n, line in enumerate(text.splitlines(), 1) for rx in _ID_IN_TEXT for m in rx.finditer(line)]
+    problems = G.text_problems(text)
     try:
         spec = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -251,11 +242,7 @@ def _number(v) -> bool:
 
 
 def _label_problem(v) -> str:
-    if not isinstance(v, str):
-        return "is not text"
-    if _ID_LIKE.search(v) or not _LABEL_OK.match(v):
-        return "is not a plain name (no '_', no run of 4 digits, no file name or path)"
-    return ""
+    return G.label_problem(v)
 
 
 def _value_problem(kind, v) -> str:
@@ -370,8 +357,8 @@ PHYLUM = {"Cutibacterium": "Actinomycetota", "Corynebacterium": "Actinomycetota"
 SKIN_EFFECT = {"Staphylococcus": 1.1, "Cutibacterium": -0.5}
 GUT_EFFECT = {"Faecalibacterium": -0.6, "Escherichia": 0.9}
 ENERGY_EFFECT = {"Succinate": 0.45, "Fumarate": 0.25, "Malate": 0.1, "Isocitrate": -0.1}
-VISIT_POSITION = {"screening": 0.0, "baseline": 0.0, "mid": 0.5, "mid2": 0.7, "follow-up": 1.0}
-NGID_PREFIX = {"2230": "1393", "1947": "1394", "1806": "CMD00304"}
+VISIT_POSITION = {"screening": 0.0, "baseline": 0.0, "mid": 0.5, "mid2": 0.7, "follow-up": 1.0, "follow-up2": 1.0}
+NGID_PREFIX = {s: p[1] if len(p) > 1 else p[0] for s, p in SC.id_prefixes().items()}   # studies.toml: 2nd prefix
 
 
 def _canonical(study, labels, label):

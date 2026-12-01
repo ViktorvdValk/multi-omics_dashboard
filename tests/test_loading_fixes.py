@@ -106,4 +106,4 @@ def test_study_overrides_only_for_files_they_cover():
     assert cer == {"1": "baseline", "2": "mid", "3": "follow-up"}
     en = dict(zip(tab.loc[tab["dataset"] == "Energy metabolism", "label in file"],
                   tab.loc[tab["dataset"] == "Energy metabolism", "timepoint"]))
-    assert en["28"] == "mid" and en["111"] == "follow-up" and en["112"] == "follow-up"
+    assert en["28"] == "mid" and en["111"] == "follow-up" and en["112"] == "follow-up2"   # two visits (report 0002)

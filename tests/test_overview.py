@@ -46,7 +46,7 @@ def test_overlap_counts_every_patient_once(loaded):
     assert tab["patients"].sum() == len(patients)
     studies = [c for c in tab.columns if c.startswith("study ")]
     assert (tab[studies].sum(axis=1) == tab["patients"]).all()
-    assert ("skin", "gut", "ceramides", "energy") in set(tab["modalities"])
+    assert ("skin", "gut", "energy", "ceramides") in set(tab["modalities"])      # in the order of modalities/
     assert tab["patients"].is_monotonic_decreasing
 
 

@@ -8,7 +8,8 @@ Layout (the drive is Z:\\ by default; set MULTIOMICS_DRIVE or change it on Data 
         processed\\ <modality folder>\\ <data files, also in subfolders>
 
 Every data file below processed\\ is listed on Data setup with the modality recognised from its CONTENT
-(file names and formats can differ):
+(file names and formats can differ). The modalities, and how each is recognised, are in modalities/ (one file
+each); the first that recognises a sheet wins:
     microbiome  a Biotaviz table ('#class' / 'class id' tree, read counts per sample);
                 skin or gut is taken from the metadata of every sample, the file / folder name ('gut', 'faeces',
                 'skin', 'swab' ...) is only a hint that is checked against it
@@ -37,19 +38,13 @@ import pandas as pd
 
 import datasets as DS
 import load_studies as L
+import modalities as R
+import study_config as SC
 
 DEFAULT_DRIVE = os.environ.get("MULTIOMICS_DRIVE", "Z:\\")
 STUDY_FOLDER = re.compile(r"^CHDR[\s_\-]?(\d{4})", re.I)
 DATA_EXT = (".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt")
 MAX_DEPTH = 4                     # folders below a modality folder that are searched
-MODALITIES = {"microbiome": "Microbiome", "ceramides": "Ceramides", "energy": "Energy metabolism",
-              "unknown": "skip (not recognised)"}
-PARTS = {"microbiome": ["from metadata", "skin", "gut"], "energy": ["blister", "plasma"], "ceramides": ["-"],
-         "unknown": ["-"]}
-GUT_WORDS = ("gut", "faec", "fec", "feces", "faeces", "stool", "fc")
-SKIN_WORDS = ("skin", "swab", "nostril", "nasal", "nose", "lesion", "sk")
-# THE list of energy metabolites: one copy, in energy_loader.py (add a new metabolite there).
-from energy_loader import METABOLITES
 
 # canonical metadata columns (as in meta_data_all_complete.csv) and other spellings found in metadata files
 META_COLUMNS = ["sample_id", "study", "subject", "group", "site", "lesion_status", "region_location", "region",
@@ -108,6 +103,10 @@ def scan(drive: str) -> tuple[list, list]:
         if not m:
             continue
         st = Study(m.group(1), folder)
+        if st.study not in SC.studies():
+            st.notes.append(f"{folder.name}: study {st.study} is new (not in studies.toml). It loads: timepoints are "
+                            "guessed from its labels and the disease from its group labels. Hermes adds it to "
+                            "studies.toml (intake.py, intake/README.md).")
         meta = _sub(folder, "metadata")
         proc = _sub(folder, "processed")
         if meta is None:
@@ -161,19 +160,11 @@ def _sep(header: str) -> str:
     return "\t" if "\t" in header else ";" if ";" in header else ","
 
 
-def _words(text: str) -> set:
-    return set(re.findall(r"[a-z]+", str(text).lower()))
-
-
-def hint(text: str, words) -> bool:
-    w = _words(text)
-    return any(x in w or any(t.startswith(x) for t in w if len(x) > 2) for x in words)
-
-
 def classify(path: Path, study: str, modality_folder: str, study_folder: str) -> dict:
-    """What a data file holds, from its content (and its name for skin / gut and blister / plasma)."""
+    """What a data file holds, from its content (modalities.recognise), and its part (skin / gut, blister / plasma)
+    from its folder and file name."""
     item = {"id": str(path), "path": str(path), "study": study, "study folder": study_folder,
-            "modality folder": modality_folder, "file": path.name, "sheet": None, "modality": "unknown",
+            "modality folder": modality_folder, "file": path.name, "sheet": None, "modality": R.UNKNOWN,
             "part": "-", "why": "", "size kB": round(path.stat().st_size / 1024, 1) if path.exists() else np.nan}
     name_text = f"{modality_folder} {path.stem}"
     try:
@@ -182,34 +173,15 @@ def classify(path: Path, study: str, modality_folder: str, study_folder: str) ->
         item["why"] = f"cannot read: {exc}"
         return item
     for sheet, head in heads.items():
-        kind, why = _kind_of(head)
-        if kind != "unknown":
+        kind, why = R.recognise(head)
+        if kind != R.UNKNOWN:
             item.update(modality=kind, why=why, sheet=sheet or None)
             break
     else:
-        item["why"] = "no Biotaviz tree, metabolite or ceramide columns found"
-    if item["modality"] == "microbiome":
-        gut, skin = hint(name_text, GUT_WORDS), hint(name_text, SKIN_WORDS)
-        item["part"] = "gut" if gut and not skin else "skin" if skin and not gut else "from metadata"
-    elif item["modality"] == "energy":
-        low = name_text.lower()
-        item["part"] = "plasma" if "plasma" in low or "serum" in low else "blister"
+        item["why"] = R.not_recognised_text()
+    if item["modality"] != R.UNKNOWN:
+        item["part"] = R.part_of(item["modality"], name_text)
     return item
-
-
-def _kind_of(head: pd.DataFrame) -> tuple[str, str]:
-    if L.looks_like_biotaviz(head):
-        return "microbiome", "Biotaviz tree"
-    cells = {re.sub(r"[\s\-]+", "_", str(v).strip().lower()) for v in head.iloc[:5].values.ravel() if str(v).strip()}
-    if any(m in cells for m in METABOLITES):
-        return "energy", "metabolite columns (" + ", ".join(m for m in METABOLITES if m in cells) + ")"
-    if "ceramide" in cells or "ceramides" in cells:
-        return "ceramides", "ceramide column"
-    from ceramide_loader import parse_ceramide
-    named = [c for c in cells if parse_ceramide(c).get("cer_class", "unknown") != "unknown"]
-    if len(named) >= 3:
-        return "ceramides", f"{len(named)} ceramide names as columns"
-    return "unknown", ""
 
 
 def read_full(path: str, sheet=None) -> pd.DataFrame:
@@ -261,22 +233,19 @@ _LESION_STATUS = {"l1": "lesional", "l2": "lesional", "l3": "lesional", "lesiona
                   "lesion": "lesional", "nl": "non-lesional", "non-lesional": "non-lesional",
                   "nonlesional": "non-lesional", "rnos": "nostril", "rnose": "nostril",
                   "nasal": "nostril", "nose": "nostril", "healthy": "healthy", "hv": "healthy"}
-_MF_STAGES = {"ia", "ib", "iia", "iib", "iiia", "iiia1", "iiia2", "iva", "iva1", "iva2",
-              "fmf", "sezary", "mf"}
 
 
 def _derive_group_stage(study: str, diagnosis: str, lesion_type: str) -> tuple[str, str]:
-    """(group, stage) of a sample from the NGID sheet's diagnosis / lesion_type.
-    1806 = psoriasis / healthy (no MF stage); 1947 / 2230 = MF (stage = the MF diagnosis) or healthy."""
+    """(group, stage) of a sample from the NGID sheet's diagnosis / lesion_type: the disease of studies.toml whose
+    labels or stages hold it (a stage label is kept as the stage, e.g. MF IA), or healthy."""
     diag = diagnosis.strip().lower()
     lt = lesion_type.strip().lower()
     if lt in ("healthy", "hv") or diag in ("healthy", "hv"):
         return "healthy", ""
-    if diag == "psoriasis":
-        return "psoriasis", ""
-    if diag in _MF_STAGES or lt in ("mf",):
-        stage = diagnosis.strip() if diag in _MF_STAGES else ""
-        return "MF", stage
+    for disease, labels in SC.disease_labels().items():
+        stages = SC.disease_stages(disease)
+        if diag in stages or diag in labels or diag == disease.lower() or lt in labels:
+            return disease, (diagnosis.strip() if diag in stages else "")
     return "", ""
 
 
@@ -410,23 +379,15 @@ def cell_values(path: str) -> frozenset:
 
 def _name_features(name: str) -> dict:
     """Name tokens used to match a data file to its metadata file by name: study number, location
-    (skin / gut / blister / plasma), version (v1 / v2 — data V2 must pair with metadata V2), and the
+    (skin / gut / blister / plasma ..., modalities.location), version (v1 / v2 — data V2 must pair with metadata V2), and the
     full token set (author, date — the other v1/v2 discriminators)."""
     low = str(name).lower()
     study = ""
-    for n in ("1806", "1947", "2230"):
+    for n in SC.studies():
         if re.search(r"(?<!\d)" + n + r"(?!\d)", low):
             study = n
             break
-    loc = ""
-    if re.search(r"skin|swab|nostril|nasal|\bsk\b|lesion", low):
-        loc = "skin"
-    elif re.search(L.GUT_PATTERN, low):
-        loc = "gut"
-    elif "blister" in low:
-        loc = "blister"
-    elif re.search(r"plasma|serum", low):
-        loc = "plasma"
+    loc = R.location(low)                                 # from the modalities' location words
     mv = re.findall(r"v(\d+)", low)
     version = max(int(x) for x in mv) if mv else None
     toks = {t for t in re.findall(r"[a-z0-9]{2,}", low)
@@ -519,6 +480,19 @@ def _same(a: str, b: str) -> bool:
     return a.strip().lower() == b.strip().lower()
 
 
+def not_a_stage(stage: str, group: str = "") -> bool:
+    """A value of a stage column that is a group label, not a stage: the row's own group, healthy, or a disease
+    label of studies.toml that is not one of that disease's stages (e.g. 'MF' or 'mycosis fungoides'; 'FMF' and
+    'Sezary' are stages)."""
+    s = str(stage or "").strip().lower()
+    if not s:
+        return False
+    if s == str(group or "").strip().lower() or s in ("healthy", "healthy volunteer", "hv", "control"):
+        return True
+    disease = SC.disease_of(s)
+    return disease is not None and s not in SC.disease_stages(disease)
+
+
 def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
     """files: [(path, study of its CHDR folder)]. Returns (combined metadata, discrepancies, notes).
     One row per study + sample_id (rows without sample_id: study + subject + site + lesion status + timepoint).
@@ -545,6 +519,13 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
         if "study" not in df:
             df["study"] = folder_study
         df["study"] = df["study"].map(_clean).map(lambda v: DS.norm_study(v) if v else folder_study)
+        if "stage" in df:                         # a group label written in the stage column is not a stage
+            group = df["group"] if "group" in df else pd.Series("", index=df.index)
+            wrong = [not_a_stage(s, g) for s, g in zip(df["stage"].map(_clean), group.map(_clean))]
+            if any(wrong):
+                df.loc[wrong, "stage"] = ""
+                notes.append(f"[metadata] {Path(path).name}: {sum(wrong)} row(s) hold a group label, not a stage, "
+                             "in the stage column: left empty there (the stage is taken from another file if any)")
         df["_file"] = Path(path).name
         df["_own"] = df["study"].eq(folder_study)
         df["_order"] = len(frames)
@@ -607,19 +588,27 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
     notes.append(f"[metadata] combined {len(allrows)} rows of {len(frames)} file(s) into {len(combined)} samples"
                  + (f"; {n_multi} sample(s) are in more than one file" if n_multi else "")
                  + (f"; {len(disc)} discrepancies (see the list on Data setup)" if len(disc) else "; no discrepancies"))
-    # 1806 has no MF patients: any MF group on a 1806 row is an artifact. Clear it to the patient's actual group.
-    mf_1806 = (combined["study"].astype(str).str.strip() == "1806") & \
-              (combined["group"].astype(str).str.strip().str.lower() == "mf")
-    if mf_1806.any():
-        for subj in combined.loc[mf_1806, "subject"].unique():
-            others = combined[(combined["study"].astype(str).str.strip() == "1806") &
-                              (combined["subject"].astype(str) == subj) &
-                              (combined["group"].astype(str).str.strip().str.lower().isin(["psoriasis", "healthy"]))]
-            fix = others["group"].iloc[0] if len(others) else "psoriasis"
-            combined.loc[mf_1806 & (combined["subject"].astype(str) == subj), "group"] = fix
-            combined.loc[mf_1806 & (combined["subject"].astype(str) == subj), "stage"] = ""
-        notes.append(f"[metadata] {int(mf_1806.sum())} 1806 row(s) had a spurious MF group "
-                     f"(1806 has no MF patients); set to the patient's actual group")
+    # A group of a disease the study does not have (studies.toml: diseases; e.g. MF on a 1806 row) is an
+    # artifact: it becomes the patient's actual group (a row of the patient with an allowed group), else the study's
+    # first disease.
+    study_col = combined["study"].astype(str).str.strip()
+    group_col = combined["group"].astype(str).str.strip()
+    for study in sorted(study_col.unique()):
+        allowed = SC.study_diseases(study)
+        if not allowed:
+            continue
+        other = lambda g: SC.disease_of(g) is not None and SC.disease_of(g) not in allowed   # another known disease
+        wrong = study_col.eq(study) & group_col.map(other)
+        if not wrong.any():
+            continue
+        for subj in combined.loc[wrong, "subject"].unique():
+            mine = study_col.eq(study) & combined["subject"].astype(str).eq(str(subj))
+            others = combined.loc[mine & ~wrong & group_col.ne(""), "group"]
+            fix = others.iloc[0] if len(others) else allowed[0]
+            combined.loc[mine & wrong, "group"] = fix
+            combined.loc[mine & wrong, "stage"] = ""
+        notes.append(f"[metadata] {int(wrong.sum())} {study} row(s) had a group of a disease the study does not "
+                     f"have ({', '.join(sorted(set(group_col[wrong])))}); set to the patient's actual group")
     return combined, disc, notes
 
 

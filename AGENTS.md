@@ -41,6 +41,23 @@ metabolism, ceramides and more modalities. It runs inside a myDRE workspace with
 - `literature/` holds published findings only (paraphrased, with references), never study data or results. Do not
   add PDFs or copied text. Literature search needs internet: report missing papers or wrong findings in words; Claude
   updates the tables.
+- New data comes in only through the data drive: its data and metadata files in a study folder (`CHDR<study>_...\
+  metadata\`, `...\processed\<modality>\`), like the existing data. Never copy it elsewhere. When new data is on
+  the drive, run `hermes\python.cmd intake.py --drive Z:\ --write`: it lists new studies (with a `studies.toml`
+  block) and files no modality recognises (with a dataset card draft, `intake\<name>\card.toml`). Complete the
+  card (see `intake/README.md` and `tasks/TEMPLATE.new-dataset.md`); you may create a card and update it when the
+  data changes. It must pass `hermes\python.cmd cards.py check <card>`: no ids, dates, file names or measured values.
+- A FAIR (ISA-Tab) copy only of a NEW dataset and only when the maintainer asks: `intake/FAIR.md`
+  (`hermes\python.cmd fair_isa.py ...`). It goes to `output\<user>\isa\<name>\`, never into the repository or
+  the data folders; never convert existing data.
+- `modalities/` (one file per modality) is code: Claude adds a modality from the dataset card. Do not edit it to
+  make a file load; report in the card what is not recognised.
+- The SKINERGY modalities are drafts (`docs/skinergy.md`, `omics_loaders.py`). When the first real SKINERGY file is
+  on the drive: write its dataset card (`intake.py --write`), say in the card whether the draft recognised and
+  loaded it and what differs from the format in the header of `omics_loaders.py`. Do not change the draft loaders
+  or `make_demo_skinergy.py` to make the file load.
+- A new study, or a study rule the metadata does not hold (timepoint labels, id prefixes, diseases): add or change it
+  in `studies.toml` (never in code), then run `hermes\python.cmd study_config.py` and the tests.
 - To make the demo data more like the real data, change only the values in `demo_spec.toml`, following the rules
   in its header (task 0002), and run `hermes\python.cmd -m pytest tests\test_demo_spec.py`. Never change
   `make_demo_data.py` or the tests for this.

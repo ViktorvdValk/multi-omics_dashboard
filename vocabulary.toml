@@ -1,0 +1,23 @@
+# vocabulary.toml: ontology terms for FAIR (ISA-Tab) copies of new datasets (fair_isa.py).
+# Claude maintains this file: every accession was checked against the ontology (December 2026). A mapping file
+# (intake/<name>/isa.toml) refers to a term by its name; a name that is not here is written as plain text, without
+# an ontology reference.
+
+format = 1
+
+[sources]
+NCBITAXON = { name = "NCBI organismal classification", file = "http://purl.obolibrary.org/obo/ncbitaxon.owl" }
+UBERON = { name = "Uber-anatomy ontology", file = "http://purl.obolibrary.org/obo/uberon.owl" }
+MONDO = { name = "Mondo Disease Ontology", file = "http://purl.obolibrary.org/obo/mondo.owl" }
+OBI = { name = "Ontology for Biomedical Investigations", file = "http://purl.obolibrary.org/obo/obi.owl" }
+
+[terms]
+"Homo sapiens" = { source = "NCBITAXON", accession = "http://purl.obolibrary.org/obo/NCBITaxon_9606" }
+"skin of body" = { source = "UBERON", accession = "http://purl.obolibrary.org/obo/UBERON_0002097" }
+"external naris" = { source = "UBERON", accession = "http://purl.obolibrary.org/obo/UBERON_0005928" }
+"feces" = { source = "UBERON", accession = "http://purl.obolibrary.org/obo/UBERON_0001988" }
+"blood plasma" = { source = "UBERON", accession = "http://purl.obolibrary.org/obo/UBERON_0001969" }
+"mycosis fungoides" = { source = "MONDO", accession = "http://purl.obolibrary.org/obo/MONDO_0009691" }
+"psoriasis" = { source = "MONDO", accession = "http://purl.obolibrary.org/obo/MONDO_0005083" }
+"metabolite profiling assay" = { source = "OBI", accession = "http://purl.obolibrary.org/obo/OBI_0000366" }
+"mass spectrometry assay" = { source = "OBI", accession = "http://purl.obolibrary.org/obo/OBI_0000470" }

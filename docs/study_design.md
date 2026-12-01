@@ -35,15 +35,16 @@ metadata files inside myDRE when it is needed (see `docs/decisions.md`), never w
 
 ## Timepoints
 
-The dashboard's timepoints are `screening`, `baseline`, `mid`, `mid2` (a second visit between mid and follow-up)
-and `follow-up`. Every file keeps its own labels; on
+The dashboard's timepoints are `screening`, `baseline`, `mid`, `mid2` (a second visit between mid and follow-up),
+`follow-up` and `follow-up2` (a second visit after follow-up). A patient's two samples at mid and mid2, or at
+follow-up and follow-up2, are kept apart, never averaged. Every file keeps its own labels; on
 the Data setup page each label is assigned to one of these, and the choice is saved in `timepoint_map.csv`. Known
-labels (from `timepoint_map.csv` and `datasets.TIMEPOINT_OVERRIDES`):
+labels (from `timepoint_map.csv` and the `timepoints` of each study in `studies.toml`):
 
 | Study | File | Labels |
 |---|---|---|
 | 1806 | skin and gut microbiome | `d1` baseline, `d112` follow-up |
-| 1806 | energy metabolism | `0` baseline, `28` mid, `111`, follow-up, `112` follow-up2, `nvt` healthy control (single sample) |
+| 1806 | energy metabolism | `0` baseline, `28` mid, `111` follow-up, `112` follow-up2, `nvt` healthy control (single sample) |
 | 1806 | other codes | `-14` screening |
 | 1947 | skin microbiome | `visit1` baseline, `visit2` mid, `visit2.1` mid2, `visit99` follow-up |
 | 1947 | gut microbiome | `d1` baseline, `d83` follow-up |
@@ -51,12 +52,15 @@ labels (from `timepoint_map.csv` and `datasets.TIMEPOINT_OVERRIDES`):
 | 2230 | skin microbiome | `visit1` baseline, `visit2` follow-up |
 | 2230 | other codes | `1` baseline, `2` follow-up |
 
-**To check:**
-- 1806 energy: `111` and `112` are both follow-up. Two names for one visit?
+Two visits, not two names for one (tasks/0002 report; confirmed by the maintainer): in the 1806 energy file most
+patients have a sample at both `111` and `112`, and in the 1947 ceramide file patients have samples at both `61` and
+`62`. Mapped to one visit, a patient's two samples were averaged; they are now `follow-up` / `follow-up2` and `mid` /
+`mid2`. In 1947, `61` is `visit2` (mid) and `62` is `visit2.1` (mid2) of the skin microbiome.
 
 ## Severity
 
-- **Stage / severity group:** MF stage from the metadata `stage` column; psoriasis mild / moderate / severe from PASI
+- **Stage / severity group:** MF stage from the metadata `stage` column (a group label written there, e.g. `MF` in
+  an older 1947 file, is not a stage: left empty, so the stage comes from the other file); psoriasis mild / moderate / severe from PASI
   (cut-offs 10 and 20). Healthy controls: `healthy`, severity 0.
 - **Scores:** psoriasis global = PASI, local = lesional severity (the local version of the PASI score); MF global =
   mSWAT, local = CAILS.
@@ -71,7 +75,7 @@ labels (from `timepoint_map.csv` and `datasets.TIMEPOINT_OVERRIDES`):
 
 - **A patient is study + number.** Numbers overlap between studies: number 27 in 2230 and number 27 in 1947 can be
   two different people. Numbers are never compared across studies.
-- **Prefixes** (`datasets.STUDY_ID_PREFIXES`): 2230 = `2230` / `1393`; 1947 = `1947` / `1394`;
+- **Prefixes** (`id_prefixes` in `studies.toml`): 2230 = `2230` / `1393`; 1947 = `1947` / `1394`;
   1806 = `1806` / `CMD00304`.
 - **A person in 2230 and 1947** has a number in each, written as `1393_<2230 number>_1394_<1947 number>` (made-up
   example: `1393_901_1394_902`). Each study uses its own number; the two study patients are linked as one person,

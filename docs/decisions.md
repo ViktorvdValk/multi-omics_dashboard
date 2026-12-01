@@ -4,6 +4,21 @@ Choices made on purpose, newest first, each with the reason. Agents: do not undo
 seems to need that, stop and ask the maintainer. To change a decision, add a new entry that replaces it, and say
 so in the old one.
 
+## 2026-12-01: preparing for SKINERGY (docs/skinergy.md)
+
+- **Loaders for SKINERGY's modalities are drafts** (`omics_loaders.py`, `modalities/` with `draft=True`): written
+  from the protocol and common export formats, tested on synthetic files only. A draft page appears only when its
+  data is loaded. *Why:* the data and its formats do not exist yet; the first real file will show what to change.
+- **Response follows established thresholds, configurable per disease in `studies.toml`** (EASI-75, PASI-75,
+  IHS4-55, UAS7 at most 6, CLASI-50, mSWAT -50%), until SKINERGY's own definitions (protocol Appendix S1) are known.
+  *Why:* one place to change them; the literature's definitions are what SKINERGY will most likely use.
+- **Integration: distance spaces, not MOFA.** The three SKINERGY approaches are presets on the Integrated analysis
+  page. *Why:* MOFA needs a package that is not installed in myDRE; the spaces already handle missing modalities.
+  MOFA can be run beside the dashboard on the same loaded data.
+- **Subtypes: k-means on the most variable features, centred, at least 3 patients per cluster.** *Why:* z-scoring
+  every gene let noise dominate, and the best silhouette chose clusters of one patient.
+- **1806 `111` / `112` and 1947 `61` / `62` are confirmed as two visits** (follow-up / follow-up2, mid / mid2).
+
 ## 2026-12-01: timepoints and scores
 
 - **1947 skin microbiome: `visit2` is mid, `visit2.1` is mid2**, a timepoint of its own between mid and follow-up
@@ -35,6 +50,65 @@ so in the old one.
 - **Study overview in `docs/study_design.md`, at study level only.** A per-patient overview is generated from the
   metadata files inside myDRE when needed (to `output\<user>\`), never kept by hand. *Why:* a hand-kept list
   drifts from the metadata, and it is patient data.
+
+## 2026-12-01: studies.toml and new datasets
+
+- **The study and disease rules are in `studies.toml`** (timepoint overrides, id prefixes, the diseases of each
+  study, disease labels and stages, score names, manual-loading folders), checked by `study_config.py`. A new
+  study needs no code. Hermes may add a study or change values; the maintainer reads the diff. *Why:* new studies
+  will be added to the drive.
+- **New data is described in a dataset card** (`intake/<name>/card.toml`), drafted by `cards.py` and completed by
+  hermes, who may create and update cards. Claude works from the card (analysis plan first, approved by the
+  maintainer; then literature, loader, demo data, pages). *Why:* the data never leaves myDRE; the card can.
+- **A group of a disease the study does not have is an artifact** (generalised from "MF on a 1806 row"): it
+  becomes the patient's actual group.
+- **The dashboard keeps reading the data where and as it is.** A FAIR (ISA-Tab) copy is made only for a NEW dataset,
+  only on request, by a separate tool, under `output\`; nothing reads it back. *Why:* no extra copies of the data.
+- **That tool is `fair_isa.py`, writing ISA-Tab 1.0** (investigation, study and assay files, the values long in one
+  data file, provenance with SHA-256 of the sources). The mapping (`intake/<name>/isa.toml`) holds column names and
+  labels only; ontology terms come from `vocabulary.toml`, where Claude adds a term only with a checked accession
+  (others are written as plain text). Timepoints are named as the dashboard names them. It refuses an output folder
+  in the repository or next to the source files, and checks every value against the source. *Why:* ISA-Tab is what
+  MetaboLights and the ISA tools read, and fits several assays per study; a copy that differs from the source would
+  be worse than none.
+
+## 2026-12-01: what hermes found on the real data (tasks/0002 report)
+
+- **Two visits near one timepoint stay apart**: new timepoint `follow-up2` after `follow-up`; 1806 energy `112` ->
+  follow-up2, 1947 `62` -> mid2. *Why:* most patients have samples at both labels; mapping them to one visit averaged
+  them. Keeping them apart loses nothing: on Data setup either label can still be mapped to the same visit.
+- **Biotaviz exports: read counts and proportions.** The microbiome files exist twice for the same samples: taxon rows
+  as read counts, and as proportions (with the root still holding the reads). The reader recognises a proportions
+  tree (its first level sums to 1 or 100 per sample while the root is far larger) and reads it as proportions; both
+  give the same profile. A sample in both files is one sample (no discrepancy) when the profiles agree within 0.005
+  per taxon; the read-count file is used. *Why:* read as counts, the proportions file came out almost all
+  "Unclassified"; read correctly, the choice of variant no longer changes the result.
+- **A group label in the stage column is not a stage** (the row's own group, healthy, or a disease label that is not
+  a stage of that disease); `mf` is no longer an MF stage. *Why:* an older 1947 metadata file writes the group in
+  the stage column.
+
+## 2026-12-01: new data comes in through the drive
+
+- **The drive is the only way in.** New studies and modalities are added by putting their data and metadata files
+  in a study folder on Z:, like the existing data; the dashboard reads them there. *Why:* one layout, no copies, and
+  the same files hermes describes are the ones the dashboard loads.
+- **`intake.py` finds what is new**: a study folder not in `studies.toml` (it loads already, with guessed timepoints
+  and the disease from its group labels; the tool drafts its block), and files no modality recognises (the tool
+  drafts a card per study and modality folder, never overwriting one). It only reads the drive and prints no file
+  names, ids or values. Data setup says the same in a note.
+
+## 2026-12-01: modalities in one place
+
+- **Every modality is one file in `modalities/`** (`MODALITY = Modality(...)`): how a file is recognised, its parts,
+  the name words that pair it with its metadata file, its loader, and its dataset(s) with their page. The drive scan,
+  Data setup, the overview, the literature check, the navigation and the cards read this registry; the lists in
+  discovery, overview, literature and app.py are gone. *Why:* new modalities will come; adding one should be one
+  file (plus literature and demo data), not edits in eight places.
+- **One order for everything** (microbiome, energy, ceramides): recognition, pages, overview. The overview showed
+  ceramides before energy; it now follows the navigation. Nothing else changed: on the demo drive every dataset,
+  status line, note and timepoint is the same before and after.
+- **Concentration data has a shared page** (`View.page = ""`): a new concentration-type modality needs no page code.
+- **Manual loading keeps the three existing modalities**; new modalities are loaded from the drive.
 
 ## 2026-12-01: literature and overview
 
@@ -84,7 +158,7 @@ so in the old one.
 - **The paired lesional vs non-lesional test uses lesional and non-lesional samples only.** Healthy controls had
   been counted as lesional there.
 - **Study-specific rules stay hard-coded for now** (timepoint overrides, id prefixes, NGID prefixes) where the
-  metadata does not hold the information.
+  metadata does not hold the information. *Replaced 2026-12-01: they are in `studies.toml`.*
 - **Integrated page:** a test whose colour variable comes from the tested space itself gets a warning.
 
 ## Earlier (rules in `AGENTS.md` and the README)

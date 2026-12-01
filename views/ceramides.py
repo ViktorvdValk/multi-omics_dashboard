@@ -4,6 +4,7 @@ from __future__ import annotations
 import streamlit as st
 
 import analysis as A
+import modalities as R
 import skin_engine as E
 from ceramide_loader import ceramide_summary
 from views import _common as C, _omics
@@ -30,6 +31,6 @@ def _classes_tab(ds, md, mat, S):
 
 
 def render():
-    ds = C.get_dataset("ceramides", "Lipidomics (ceramides)")
+    ds = C.get_dataset("ceramides", R.title("ceramides"))
     if ds is not None:
         _omics.render(ds, "ceramides", extra_tab=("Classes & carbon number", _classes_tab))

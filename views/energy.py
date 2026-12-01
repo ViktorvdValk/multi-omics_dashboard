@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+import modalities as R
 import skin_engine as E
 from energy_loader import add_ratio, refresh_ratios
 from views import _common as C, _omics
@@ -32,6 +33,6 @@ def _ratios_tab(ds, md, mat, S):
 
 
 def render():
-    ds = C.get_dataset("energy", "Energy metabolism")
+    ds = C.get_dataset("energy", R.title("energy"))
     if ds is not None:
         _omics.render(ds, "energy", extra_tab=("Ratios", _ratios_tab), prepare=refresh_ratios)

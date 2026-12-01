@@ -1,0 +1,99 @@
+# studies.toml: the rules per study and per disease that the metadata files do not hold. Read by study_config.py.
+#
+# Who changes what: hermes may add a study or change values here when new data comes in (tasks/TEMPLATE.new-dataset.md);
+# the maintainer reads the diff before it is committed. The repository is public, so this file holds rules and labels
+# only: never a patient, subject or sample id, a date, a file name with a date, or a measured value.
+# Check: python study_config.py  (also run by tests/test_studies.py)
+#
+# Timepoints: a study's own label in a data or metadata file -> the dashboard's timepoint (screening, baseline, mid,
+# mid2, follow-up, follow-up2; mid2 / follow-up2: a second visit after mid / follow-up, kept apart). They are used only for a file whose labels they cover completely; other files get a proposal on
+# Data setup. See docs/study_design.md ("Timepoints").
+
+format = 1
+
+# ------------------------------------------------------------------ diseases
+# labels: the group / diagnosis labels of the metadata that mean this disease (lower case).
+# stages: diagnosis labels that are a stage (or subtype) of the disease (kept as the stage).
+# global_score / local_score: what the metadata's global_severity / local_severity hold for this disease.
+# response: who responds to treatment, from global_severity at baseline and at a later visit (response.py):
+#   rule "reduction": responder when the score fell by at least `responder` (a share of baseline), partial when by
+#   at least `partial`; rule "at_most": responder when the later score is at most `responder`. `complete`: the
+#   share (reduction) or score (at_most) of a complete response. The thresholds are the usual ones in the literature
+#   (literature/skinergy.md); SKINERGY's own definitions (protocol, Appendix S1) replace them when known.
+# related: diseases whose published findings are shown for a modality without findings of this disease.
+
+[diseases.MF]
+labels = ["mf", "ctcl", "fmf", "sezary", "sézary", "mycosis fungoides"]
+stages = ["ia", "ib", "iia", "iib", "iiia", "iiia1", "iiia2", "iva", "iva1", "iva2", "fmf", "sezary"]
+global_score = "mSWAT"
+local_score = "CAILS"
+response = { score = "mSWAT", rule = "reduction", responder = 0.5, complete = 1.0, name = "mSWAT -50% (partial response or better)" }
+related = ["psoriasis", "AD", "vitiligo"]
+
+[diseases.psoriasis]
+labels = ["psoriasis", "pso"]
+stages = []
+global_score = "PASI"
+local_score = "local PASI"
+response = { score = "PASI", rule = "reduction", responder = 0.75, partial = 0.5, name = "PASI-75 (PASI-50 partial)" }
+related = ["AD", "vitiligo"]
+
+[diseases.AD]
+labels = ["ad", "atopic dermatitis", "atopic eczema", "eczema"]
+stages = []
+global_score = "EASI"
+local_score = ""
+response = { score = "EASI", rule = "reduction", responder = 0.75, partial = 0.5, name = "EASI-75 (EASI-50 partial)" }
+related = ["psoriasis"]
+
+[diseases.HS]
+labels = ["hs", "hidradenitis suppurativa", "acne inversa"]
+stages = ["hurley i", "hurley ii", "hurley iii"]
+global_score = "IHS4"
+local_score = ""
+response = { score = "IHS4", rule = "reduction", responder = 0.55, name = "IHS4-55" }
+related = ["psoriasis", "AD"]
+
+[diseases.CSU]
+labels = ["csu", "chronic spontaneous urticaria", "ciu", "chronic idiopathic urticaria"]
+stages = []
+global_score = "UAS7"
+local_score = ""
+response = { score = "UAS7", rule = "at_most", responder = 6, complete = 0, name = "UAS7 at most 6 (well controlled)" }
+related = ["AD"]
+
+[diseases.CLE]
+labels = ["cle", "cutaneous lupus erythematosus", "cutaneous lupus"]
+stages = ["acle", "scle", "ccle", "dle", "lupus tumidus"]
+global_score = "CLASI-A"
+local_score = ""
+response = { score = "CLASI-A", rule = "reduction", responder = 0.5, partial = 0.2, name = "CLASI-50 (20% partial)" }
+related = ["psoriasis", "AD"]
+
+# ------------------------------------------------------------------ studies
+# diseases: the patient groups of the study (besides healthy volunteers). A metadata row of the study with another
+#   disease is an artifact and gets the patient's actual group.
+# id_prefixes: the prefixes of ids that carry a patient number (<prefix>_<number>); the first is the study number.
+#   An id with two studies' prefixes (<a>_<n>_<b>_<m>) links one person in two studies.
+# manual: for manual loading only (Data setup > Manual loading).
+
+[studies.2230]
+name = "CTCL"
+diseases = ["MF"]
+id_prefixes = ["2230", "1393"]
+timepoints = { "1" = "baseline", "2" = "follow-up" }
+manual = { emu_folders = ["CHDR2230_SK/output_emu_99_emu_db"] }
+
+[studies.1947]
+name = "early MF"
+diseases = ["MF"]
+id_prefixes = ["1947", "1394"]
+timepoints = { visit1 = "baseline", visit2 = "mid", "visit2.1" = "mid2", visit99 = "follow-up", "2" = "baseline", "61" = "mid", "62" = "mid2", "99" = "follow-up" }
+manual = { emu_folders = ["CHDR1947_SK/output_emu_99_emu_db", "CHDR1806_SK_FC_and_CHDR1947_FC/output_emu_99_emu_db"] }
+
+[studies.1806]
+name = "psoriasis"
+diseases = ["psoriasis"]
+id_prefixes = ["1806", "CMD00304"]
+timepoints = { "-14" = "screening", "0" = "baseline", "28" = "mid", "111" = "follow-up", "112" = "follow-up2" }
+manual = { emu_folders = ["CHDR1806_SK_FC_and_CHDR1947_FC/output_emu_99_emu_db"], energy = true }

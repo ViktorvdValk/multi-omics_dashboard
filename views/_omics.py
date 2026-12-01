@@ -9,6 +9,7 @@ import analysis as A
 import datasets as DS
 import skin_engine as E
 import skin_plots as P
+from views import _cohort as CO
 from views import _common as C
 from views import _literature as LV
 
@@ -59,9 +60,13 @@ def render(ds, key, extra_tab=None, prepare=None):
                average=S.timepoint_mode == "average")
     box_levels, box_colors = (po["levels"], P.scale_colors(po["levels"])) if by_ls else (levels, colors)
 
+    cohort = CO.tabs_for(ds)                       # Response, Cross-disease, Subtypes (views/_cohort.py)
     names = ["Overview"] + ([extra_tab[0]] if extra_tab else []) + ["Profile", "Features", "Ordination",
-                                                                     "Statistical analysis", "Literature"]
+                                                                     "Statistical analysis"] + cohort + ["Literature"]
     tabs = dict(zip(names, st.tabs(names)))
+    for name in cohort:
+        with tabs[name]:
+            CO.render_tab(name, ds, key)
     with tabs["Literature"]:
         LV.tab(ds, md)
     with tabs["Overview"]:
@@ -128,3 +133,13 @@ def render(ds, key, extra_tab=None, prepare=None):
                    else (A.SITE_METHODS + "\n" if factor == "site" else "")
                    + A.methods_text(S, factor, ds.feature_label, ds.imputation))
         C.results_section(key, S, factor, run, "log2 fold change", extra_key=extra, methods=methods)
+
+
+def page(key, title):
+    """The page of a concentration-type modality that has no page of its own (modalities: View.page = '')."""
+    def render_page():
+        ds = C.get_dataset(key, title)
+        if ds is not None:
+            render(ds, key)
+    render_page.__name__ = f"page_{key}"
+    return render_page

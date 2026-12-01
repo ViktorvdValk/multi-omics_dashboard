@@ -23,8 +23,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import modalities as R
+import skin_engine as E
+import study_config as SC
+
 FOLDER = Path(__file__).resolve().with_name("literature")
-MODALITIES = ("skin", "gut", "ceramides", "energy")
 COMPARISONS = {
     "lesional_vs_nonlesional": "lesional vs non-lesional",
     "lesional_vs_healthy": "lesional vs healthy",
@@ -33,15 +36,23 @@ COMPARISONS = {
     "with_global_severity": "with global severity",
     "with_local_severity": "with local severity",
     "over_treatment": "baseline to follow-up",
+    "responders_vs_nonresponders": "responders vs non-responders (baseline)",
 }
 ARROWS = {"up": "↑", "down": "↓", "none": "≈", "mixed": "⇅"}
 EVIDENCE = ("meta-analysis", "systematic review", "several studies", "single study", "mixed")
-DISEASES = ("MF", "psoriasis", "AD", "vitiligo")
-# the group labels of the metadata that belong to a disease (lower case)
-DISEASE_GROUPS = {"MF": ("mf", "ctcl", "fmf", "sezary", "sézary", "mycosis fungoides"),
-                  "psoriasis": ("psoriasis", "pso")}
+LITERATURE_ONLY = ("vitiligo",)                 # diseases with findings but without a study here
+# the group labels of the metadata that belong to a disease (lower case): studies.toml [diseases]
+DISEASE_GROUPS = SC.disease_labels()
 # findings of these diseases are shown (marked 'related') for a modality without findings of the loaded disease
-RELATED = {"MF": ("psoriasis", "AD", "vitiligo"), "psoriasis": ("AD", "vitiligo")}
+# (studies.toml [diseases.X].related)
+
+
+def diseases() -> tuple:
+    return tuple(SC.diseases()) + LITERATURE_ONLY
+
+
+def related(disease) -> tuple:
+    return SC.related(disease)
 HEALTHY = "healthy"
 MIN_PAIRS, MIN_GROUP, MIN_CORR = 3, 3, 5
 # 'about the same' (≈): fewer than this share of pairs move the way of the median, medians differ by less than
@@ -69,18 +80,19 @@ def check_tables(findings: pd.DataFrame, refs: pd.DataFrame) -> list:
         problems.append("references.csv: keys are not unique")
     for _, r in findings.iterrows():
         where = f"findings.csv {r['id']}"
-        if r["modality"] not in MODALITIES:
-            problems.append(f"{where}: modality {r['modality']!r} is not one of {MODALITIES}")
-        if r["disease"] not in DISEASES:
-            problems.append(f"{where}: disease {r['disease']!r} is not one of {DISEASES}")
+        if r["modality"] not in R.view_keys():
+            problems.append(f"{where}: modality {r['modality']!r} is not one of {R.view_keys()} (modalities/)")
+        if r["disease"] not in diseases():
+            problems.append(f"{where}: disease {r['disease']!r} is not one of {diseases()}")
         if r["comparison"] not in COMPARISONS:
             problems.append(f"{where}: comparison {r['comparison']!r} is unknown")
         if r["direction"] not in ARROWS:
             problems.append(f"{where}: direction {r['direction']!r} is not one of {list(ARROWS)}")
         if r["evidence"] not in EVIDENCE:
             problems.append(f"{where}: evidence {r['evidence']!r} is not one of {EVIDENCE}")
-        if r["measure"] and not re.match(r"^(taxon|derived|metabolite):.+", r["measure"]):
-            problems.append(f"{where}: measure {r['measure']!r} is not taxon:/derived:/metabolite:")
+        if r["measure"] and not re.match(r"^(taxon|derived|metabolite|gene|protein|lipid):.+", r["measure"]):
+            problems.append(f"{where}: measure {r['measure']!r} is not taxon:/derived:/metabolite:/gene:/protein:/"
+                            "lipid:")
         keys = [k for k in r["refs"].split(";") if k]
         if not keys:
             problems.append(f"{where}: no reference")
@@ -131,12 +143,11 @@ def to_bibtex(refs: pd.DataFrame) -> str:
 
 # =============================================================== which findings a page shows
 def disease_of(group) -> str | None:
-    g = str(group).strip().lower()
-    return next((d for d, labels in DISEASE_GROUPS.items() if g in labels), None)
+    return SC.disease_of(group)
 
 
 def loaded_diseases(md: pd.DataFrame) -> list:
-    return [d for d in DISEASE_GROUPS if any(disease_of(g) == d for g in pd.unique(md["group"].astype(str)))]
+    return [d for d in SC.disease_labels() if any(disease_of(g) == d for g in pd.unique(md["group"].astype(str)))]
 
 
 def select(findings: pd.DataFrame, modality: str, diseases) -> pd.DataFrame:
@@ -147,7 +158,7 @@ def select(findings: pd.DataFrame, modality: str, diseases) -> pd.DataFrame:
         own = findings[findings["modality"].eq(modality) & findings["disease"].eq(d)]
         related = own.empty
         if related:
-            own = findings[findings["modality"].eq(modality) & findings["disease"].isin(RELATED.get(d, ()))]
+            own = findings[findings["modality"].eq(modality) & findings["disease"].isin(SC.related(d))]
         rows.append(own.assign(**{"for": d, "related": related}))
     return pd.concat(rows, ignore_index=True) if rows else findings.iloc[0:0].assign(**{"for": "", "related": False})
 
@@ -171,11 +182,13 @@ def values(ds, measure: str) -> tuple[pd.Series | None, str]:
         if ds.derived is None or name not in ds.derived.columns:
             return None, "index not computed"
         return pd.to_numeric(ds.derived[name], errors="coerce"), "value"
-    if kind == "metabolite":
-        if name not in ds.mat.columns:
+    if kind in ("metabolite", "gene", "protein", "lipid"):
+        cols = {str(c).strip().lower(): c for c in ds.mat.columns}
+        hit = next((cols[a.strip().lower()] for a in name.split("|") if a.strip().lower() in cols), None)
+        if hit is None:
             return None, "not in this panel"
         lo = getattr(ds, "log_observed", None)
-        v = lo[name] if lo is not None and name in lo.columns else np.log(ds.mat[name].where(ds.mat[name] > 0))
+        v = lo[hit] if lo is not None and hit in lo.columns else np.log(ds.mat[hit].where(ds.mat[hit] > 0))
         return pd.to_numeric(v, errors="coerce"), "ln"
     return None, "unknown measure"
 
@@ -213,7 +226,7 @@ def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
     site = md["site"].astype(str)
     tp = md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str)
     comp = finding["comparison"]
-    own_site = finding["site"] or ("gut" if ds.name == "gut" else "lesional")
+    own_site = finding["site"] or (R.view(ds.name).default_site if R.view(ds.name) else "lesional")
 
     def per_patient(mask):
         return v[mask].groupby(md.loc[mask, "patient"].astype(str)).mean().dropna()
@@ -251,7 +264,7 @@ def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
         return {"direction": direction, "text": f"{ARROWS[direction]} rank correlation {r:+.2f} "
                                                 f"(n {int((v[mask].notna()).sum())})"}
     if comp == "over_treatment":
-        order = {t: i for i, t in enumerate(("screening", "baseline", "mid", "mid2", "follow-up"))}
+        order = {t: i for i, t in enumerate(E.TIMEPOINT_ORDER)}
         mask = dis & site.eq(own_site) & tp.isin(order)
         g = pd.DataFrame({"p": md.loc[mask, "patient"].astype(str), "t": tp[mask].map(order), "v": v[mask]}).dropna()
         g = g.groupby(["p", "t"])["v"].mean().reset_index()
@@ -264,6 +277,23 @@ def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
         k = int((np.sign(d) == {"up": 1, "down": -1}.get(direction, 0)).sum())
         direction = direction if k >= SAME_PAIRS * len(d) else "none"
         return {"direction": direction, "text": f"{ARROWS[direction]} in {k} of {len(d)} patients"}
+    if comp == "responders_vs_nonresponders":
+        import response as RS
+        table = RS.classify(ds.md)
+        table = table[table["disease"] == disease]
+        base = table["baseline_visit"].to_dict()
+        pat = md["patient"].astype(str)
+        at_base = pd.Series([base.get(p) == t for p, t in zip(pat, tp)], index=md.index) & site.eq(own_site)
+        vals = v[at_base].groupby(pat[at_base]).mean().dropna()
+        r = vals[vals.index.isin(table.index[table["response"].isin(RS.RESPONDING)])]
+        n = vals[vals.index.isin(table.index[table["response"].eq("non-responder")])]
+        if len(r) < MIN_GROUP or len(n) < MIN_GROUP:
+            return {"direction": None, "text": f"too few responders ({len(r)}) or non-responders ({len(n)})"}
+        mr, mn = r.median(), n.median()
+        scale = max(abs(mr), abs(mn)) if kind != "ln" else 1.0
+        direction = "none" if abs(mr - mn) < SAME_MEDIANS * scale else _sign(mr - mn)
+        return {"direction": direction, "text": f"{ARROWS[direction]} median {_fmt(mr, kind)} vs {_fmt(mn, kind)} "
+                                                f"({len(r)} responders vs {len(n)} non-responders)"}
     return {"direction": None, "text": "comparison not computed"}
 
 

@@ -1,0 +1,183 @@
+# Example dataset card, drafted from the SYNTHETIC demo drive (python make_demo_data.py demo_drive --drive)
+# with: python cards.py draft <energy blister file> <its metadata file> --role metadata
+# and then completed by hand (the fields marked "filled in").
+format = 1
+
+[dataset]
+name = "blister energy metabolism"   # filled in
+modality = "energy"   # filled in
+studies = ["1806"]
+kind = "concentrations"   # filled in
+sample_type = "suction blister fluid"   # filled in
+description = "TCA-cycle intermediates in suction blister fluid of a lesional and a non-lesional site per patient, one blister per healthy volunteer."   # filled in
+status = "complete"
+
+[[files]]
+role = "data"
+format = "txt"
+location = "processed/energy"
+sheet = ""
+layout = "wide"
+rows = 110
+decimal = "comma"
+
+[[files.columns]]
+name = "LCAB_ID"
+role = "sample_id"
+type = "text"
+missing = 0.0
+distinct = 110
+shape = "AAA####_####_A"
+
+[[files.columns]]
+name = "Subj_ID"
+role = "subject"
+type = "text"
+missing = 0.0
+distinct = 35
+shape = "###_AA"
+
+[[files.columns]]
+name = "Sampling_time"
+role = "timepoint"
+type = "text"
+missing = 0.0
+distinct = 5
+labels = ["0", "28", "112", "nvt"]
+
+[[files.columns]]
+name = "Succinate"
+role = "measurement"
+type = "number"
+missing = 0.03
+zeros = 0.0
+magnitude = "1e0"
+integer = false
+negative = false
+distinct = 100
+
+[[files.columns]]
+name = "Fumarate"
+role = "measurement"
+type = "number"
+missing = 0.02
+zeros = 0.0
+magnitude = "1e-1"
+integer = false
+negative = false
+distinct = 90
+
+[[files.columns]]
+name = "Malate"
+role = "measurement"
+type = "number"
+missing = 0.01
+zeros = 0.0
+magnitude = "1e0"
+integer = false
+negative = false
+distinct = 105
+
+[[files.columns]]
+name = "Isocitrate"
+role = "measurement"
+type = "number"
+missing = 0.02
+zeros = 0.0
+magnitude = "1e2"
+integer = false
+negative = false
+distinct = 105
+
+[[files]]
+role = "metadata"
+format = "csv"
+location = "metadata"
+sheet = ""
+layout = ""
+rows = 110
+decimal = "point"
+
+[[files.columns]]
+name = "sample_id"
+role = "sample_id"
+type = "text"
+missing = 0.0
+distinct = 110
+shape = "AAA####_####_A"
+
+[[files.columns]]
+name = "study"
+role = "measurement"
+type = "number"
+missing = 0.0
+zeros = 0.0
+magnitude = "1e3"
+integer = true
+negative = false
+distinct = 5
+
+[[files.columns]]
+name = "subject"
+role = "subject"
+type = "number"
+missing = 0.0
+zeros = 0.0
+magnitude = "1e2"
+integer = true
+negative = false
+distinct = 35
+shape = "###"
+
+[[files.columns]]
+name = "group"
+role = "group"
+type = "text"
+missing = 0.0
+distinct = 5
+labels = ["healthy", "psoriasis"]
+
+[[files.columns]]
+name = "stage"
+role = "group"
+type = "text"
+missing = 1.0
+distinct = 0
+
+[[files.columns]]
+name = "site"
+role = "site"
+type = "text"
+missing = 0.0
+distinct = 5
+labels = ["blister"]
+
+[[files.columns]]
+name = "sample_source"
+role = "site"
+type = "text"
+missing = 0.0
+distinct = 5
+labels = ["blister", "blister non-lesional", "blister perilesional"]
+
+[[files.columns]]
+name = "timepoint"
+role = "timepoint"
+type = "text"
+missing = 0.0
+distinct = 5
+labels = ["0", "28", "112", "nvt"]
+
+[[files.columns]]
+name = "global_severity"
+role = "score"
+type = "number"
+missing = 0.0
+zeros = 0.09
+magnitude = "1e1"
+integer = false
+negative = false
+distinct = 45
+
+[quirks]
+notes = ["decimal comma in the data file", "healthy volunteers have no blister site label", "the subject id carries the patient number followed by letters"]

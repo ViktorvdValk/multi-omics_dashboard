@@ -16,7 +16,8 @@ How samples of different modalities are matched: study + patient + timepoint.
                subject differently from the metadata file (e.g. '902_XY' vs '902'), match_subjects()
                finds the rule that matches most patients and reports it.
     timepoint  every dataset keeps its own raw label; timepoint_map() proposes a canonical visit
-               (baseline / mid / mid2 / follow-up) per dataset, study and raw label, editable in Data setup.
+               (baseline / mid / mid2 / follow-up / follow-up2) per dataset, study and raw label, editable in
+               Data setup.
     site       lesional / non-lesional / nostril / gut / blister / plasma ... is never averaged.
 
 Zeros and missing values (concentration tables): a zero is read as "below the detection limit", not as a
@@ -31,7 +32,9 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+import modalities as R
 import skin_engine as E
+import study_config as SC
 
 MD_COLS = ["study", "sample", "patient", "site", "group", "severity", "skin_type", "timepoint", "pasi", "body_site",
            "lesion_rank", "lesion", "local_severity", "global_severity", "healthy_match", "person"]
@@ -41,19 +44,13 @@ MD_COLS = ["study", "sample", "patient", "site", "group", "severity", "skin_type
 SECOND_LESION_CODES = {"x2", "le2", "l2", "lesional-2", "lesional2"}
 SKIN_SITES = ("non-lesional", "lesional", "healthy", "nostril")
 CANONICAL_TIMEPOINTS = list(E.TIMEPOINT_ORDER)            # screening, baseline, mid, mid2, follow-up
-# Authoritative study-specific timepoint label -> canonical visit mapping (overrides the auto-guess).
-# Labels are the file's own codes. 1947: 2=pre, 61/62=mid, 99=post; skin microbiome visit1 / visit2 / visit2.1 /
-# visit99. 1806: 0=pre, 28=mid, 111/112=post. 2230: 1=pre. See docs/study_design.md ("Timepoints").
-TIMEPOINT_OVERRIDES = {
-    ("1947", "visit1"): "baseline", ("1947", "visit2"): "mid", ("1947", "visit2.1"): "mid2", ("1947", "visit99"): "follow-up",
-    ("1947", "2"): "baseline", ("1947", "61"): "mid", ("1947", "62"): "mid", ("1947", "99"): "follow-up",
-    ("1806", "-14"): "screening", ("1806", "0"): "baseline", ("1806", "28"): "mid", ("1806", "111"): "follow-up", ("1806", "112"): "follow-up",
-    ("2230", "1"): "baseline", ("2230", "2"): "follow-up",
-}
+# Authoritative study-specific timepoint label -> canonical visit mapping (overrides the auto-guess): the
+# 'timepoints' of every study in studies.toml (the file's own codes). See docs/study_design.md ("Timepoints").
+TIMEPOINT_OVERRIDES = SC.timepoint_overrides()
 
 
 def _override_timepoint(study, label) -> str | None:
-    return TIMEPOINT_OVERRIDES.get((str(study), str(label).strip()))
+    return SC.timepoint_overrides().get((str(study), str(label).strip()))
 
 
 NO_LABEL = "(none)"
@@ -86,7 +83,7 @@ ID_COLUMNS = ["sample_id", "lcab_id", "sample", "sample_nr", "id", "nr"]
 
 @dataclass
 class Dataset:
-    name: str                       # 'skin' | 'gut' | 'ceramides' | 'energy'
+    name: str                       # the view key of its modality (modalities/): 'skin', 'gut', 'energy' ...
     label: str
     kind: str                       # 'compositional' | 'abundance'
     mat: pd.DataFrame
@@ -167,8 +164,8 @@ def microbiome_datasets(mat: pd.DataFrame, md: pd.DataFrame, notes=()) -> dict:
     pseudo = float(mat.values[mat.values > 0].min() / 2)
     clr_all = E.clr_by_compartment(mat, md, pseudo)          # once, on everything: independent of filters
     out = {}
-    for name, label, mask in (("skin", "Skin microbiome", md["site"].isin(SKIN_SITES)),
-                              ("gut", "Gut microbiome", md["site"].eq("gut"))):
+    for name, mask in (("skin", md["site"].isin(SKIN_SITES)), ("gut", md["site"].eq("gut"))):
+        label = R.label(name)
         idx = md.index[mask.values]
         if len(idx) == 0:
             continue
@@ -667,7 +664,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
             ds.own_lesion_rank = pd.to_numeric(md["lesion_rank"], errors="coerce").copy()
         own_rank = ds.own_lesion_rank.reindex(md.index)
         tp = md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str)
-        if name in ("skin", "gut"):
+        if name in R.metadata_id_views():                     # its sample ids are the metadata's ids
             ids = md["sample"].astype(str)
         else:
             ids = (ds.sample_ids.reindex(md.index).fillna("").astype(str) if ds.sample_ids is not None
@@ -795,7 +792,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
 # A patient is study + number: number 27 in 2230 and number 27 in 1947 can be two different people, so a number is
 # only ever compared within its own study. A patient in two studies carries a number of each, written after that
 # study's prefix (its study number or its protocol number): '1393_901_1394_902' = 2230 patient 901 = 1947 patient 902.
-STUDY_ID_PREFIXES = {"2230": ("2230", "1393"), "1947": ("1947", "1394"), "1806": ("1806", "CMD00304")}
+STUDY_ID_PREFIXES = SC.id_prefixes()                    # studies.toml: id_prefixes of every study
 _PREFIX_STUDY = {p.upper(): s for s, prefixes in STUDY_ID_PREFIXES.items() for p in prefixes}
 
 
@@ -899,10 +896,12 @@ def match_subjects(ds: Dataset, reference: dict) -> list:
     return notes
 
 
-def harmonise(datasets: dict, ref: MetadataReference | None = None, priority=("skin", "gut")) -> list:
+def harmonise(datasets: dict, ref: MetadataReference | None = None, priority=None) -> list:
     """Link every dataset's patients to the subjects of the metadata file, then take group / severity / PASI from
-    that file (and from nowhere else). Without a metadata file, patients are linked to the microbiome datasets."""
+    that file (and from nowhere else). Without a metadata file, patients are linked to the datasets whose ids are
+    the metadata's own ids (`priority`, default modalities.metadata_id_views(): the microbiome)."""
     notes = []
+    priority = R.metadata_id_views() if priority is None else priority
     order = [n for n in priority if n in datasets] + [n for n in datasets if n not in priority]
     if ref is not None:
         reference, sources = ref.subjects, [n for n in priority if n in datasets]   # microbiome ids = metadata ids
@@ -967,9 +966,6 @@ def _guess(labels) -> dict:
     return out
 
 
-SAME_FILE = ("skin", "gut")        # datasets whose timepoint labels come from the same metadata file
-
-
 def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: MetadataReference | None = None,
                   one_metadata_file: bool = True) -> pd.DataFrame:
     """Proposed mapping (dataset, study, raw label) -> canonical timepoint, one row per label in use.
@@ -982,6 +978,7 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
     `saved` rows override the proposal. Labels of the metadata file that no microbiome sample uses get rows of
     their own ('Metadata file'): they set the timepoint of the metadata rows other datasets are matched to."""
     counts = {}
+    same_metadata = R.metadata_id_views()   # datasets whose timepoint labels come from the same metadata file
     labels_of = {n: ds.label for n, ds in datasets.items()}
     for n, ds in datasets.items():
         raw = ds.raw_timepoint.astype(object).where(ds.raw_timepoint.notna(), NO_LABEL)
@@ -991,9 +988,9 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
         labels_of["_metadata"] = ref.label
         raw = ref.rows["raw_timepoint"].astype(object).where(ref.rows["raw_timepoint"].notna(), NO_LABEL)
         for (study, label), k in ref.rows.groupby(["study", raw.values]).size().items():
-            if not any((n, study, str(label)) in counts for n in SAME_FILE):
+            if not any((n, study, str(label)) in counts for n in same_metadata):
                 counts[("_metadata", study, str(label))] = int(k)
-    same_file = SAME_FILE + ("_metadata",) if one_metadata_file else ()
+    same_file = same_metadata + ("_metadata",) if one_metadata_file else ()
     rows = []
     for study in sorted({k[1] for k in counts}):
         sets = {n: {k[2] for k in counts if k[0] == n and k[1] == study} for n in labels_of}

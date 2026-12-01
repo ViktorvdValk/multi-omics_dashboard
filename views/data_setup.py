@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-import re
 import tempfile
 
 from pathlib import Path
@@ -16,9 +15,10 @@ import streamlit as st
 import datasets as DS
 import discovery as D
 import load_studies as L
+import modalities as R
 import overview as O
 from ceramide_loader import ceramide_dataset
-from energy_loader import energy_dataset, split_by_metadata
+from energy_loader import energy_dataset
 from views import _common as C
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,29 +135,29 @@ def _load_bundle(root, rank, meta_file, meta_label, ceramide_source, blister_sou
                 raise FileNotFoundError("the microbiome needs the metadata file (sample ids, sites, timepoints)")
             mat, md, n = _load_microbiome(root, rank, meta_file)
             datasets.update(DS.microbiome_datasets(mat, md, n))
-            status["Skin microbiome"] = "loaded" if "skin" in datasets else "no skin samples in the metadata"
-            status["Gut microbiome"] = "loaded" if "gut" in datasets else "no gut samples in the metadata"
+            for key in ("skin", "gut"):
+                status[R.label(key)] = "loaded" if key in datasets else f"no {key} samples in the metadata"
         except Exception as exc:                                    # show the reason, keep going
-            status["Skin microbiome"] = status["Gut microbiome"] = f"not loaded: {exc}"
+            status[R.label("skin")] = status[R.label("gut")] = f"not loaded: {exc}"
     else:
-        status["Skin microbiome"] = status["Gut microbiome"] = "no sequencing folder given"
+        status[R.label("skin")] = status[R.label("gut")] = "no sequencing folder given"
     if given(ceramide_source):
         try:
             datasets["ceramides"] = ceramide_dataset(read_table(ceramide_source))
-            status["Ceramides"] = "loaded"
+            status[R.label("ceramides")] = "loaded"
         except Exception as exc:
-            status["Ceramides"] = f"not loaded: {exc}"
+            status[R.label("ceramides")] = f"not loaded: {exc}"
     else:
-        status["Ceramides"] = "no file given"
+        status[R.label("ceramides")] = "no file given"
     energy = {site: src for site, src in (("blister", blister_source), ("plasma", plasma_source)) if given(src)}
     if energy:
         try:
             datasets["energy"] = energy_dataset({site: read_table(src) for site, src in energy.items()})
-            status["Energy metabolism"] = "loaded (" + " and ".join(energy) + ")"
+            status[R.label("energy")] = "loaded (" + " and ".join(energy) + ")"
         except Exception as exc:
-            status["Energy metabolism"] = f"not loaded: {exc}"
+            status[R.label("energy")] = f"not loaded: {exc}"
     else:
-        status["Energy metabolism"] = "no file given"
+        status[R.label("energy")] = "no file given"
     tmap = None
     if datasets:
         notes += DS.harmonise(datasets, ref)
@@ -303,20 +303,20 @@ def _meta_values(path, mtime):
     return D.cell_values(path)
 
 
+def _context(rank, meta_df=None, combined=None) -> R.LoadContext:
+    """The cached readers (and the combined metadata) for the modalities' loaders."""
+    return R.LoadContext(meta_df=meta_df, combined=combined, rank=rank,
+                         read_full=lambda path, sheet: _read_full(path, sheet, _mtime(path)),
+                         read_raw=lambda path, sheet: D.read_raw(path, sheet),
+                         read_microbiome=lambda path, sheet: _read_microbiome(path, sheet, rank, _mtime(path)))
+
+
 def _item_ids(item, rank) -> set:
-    """The sample ids of a data file (lower case): Biotaviz sample names, else its sample id column."""
+    """The sample ids of a data file (lower case), as its modality reads them (default: its sample id column)."""
     try:
-        if item["modality"] == "microbiome":
-            mat, _ = _read_microbiome(item["path"], item["sheet"], rank, _mtime(item["path"]))
-            return {str(i).strip().lower() for i in mat.index}
-        df = _read_full(item["path"], item["sheet"], _mtime(item["path"]))
+        return R.sample_ids(item, _context(rank))
     except Exception:
         return set()
-    norm = [re.sub(r"[\s\-]+", "_", str(c).strip().lower()) for c in df.columns]
-    col = next((df.columns[norm.index(c)] for c in DS.ID_COLUMNS if c in norm), None)
-    if col is None:
-        return set()
-    return {v for v in df[col].fillna("").astype(str).str.strip().str.lower() if v and v != "nan"}
 
 
 def match_metadata(chosen, studies, rank):
@@ -337,7 +337,7 @@ def _item_settings(item) -> dict:
     """The item with the modality / part chosen in the list (widgets keep their value across pages)."""
     u = _uid(item)
     mod = st.session_state.get(f"cfg_mod_{u}", item["modality"])
-    parts = D.PARTS[mod]
+    parts = R.parts(mod)
     part = st.session_state.get(f"cfg_part_{u}", item["part"] if item["part"] in parts else parts[0])
     return {**item, "modality": mod, "part": part if part in parts else parts[0]}
 
@@ -366,50 +366,21 @@ def load_bundle_drive(items: list, metadata_files: list, rank: str, saved_map=No
     by_mod = {}
     for it in items:
         by_mod.setdefault(it["modality"], []).append(it)
-    if by_mod.get("microbiome"):
+    ctx = _context(rank, meta_df, combined)
+    for mod in R.modalities():                                     # every modality loads its own files (modalities/)
+        if not by_mod.get(mod.name):
+            continue
         try:
-            if meta_df is None:
-                raise FileNotFoundError("the microbiome needs the metadata (sample ids, sites, timepoints)")
-            tables = []
-            for it in by_mod["microbiome"]:
-                mat, n = _read_microbiome(it["path"], it["sheet"], rank, _mtime(it["path"]))
-                notes += [f"[microbiome] {x}" for x in n]
-                comp = it["part"] if it["part"] in ("skin", "gut") else None      # checked against the metadata
-                tables.append((mat, {"file": it["file"], "study": it["study"], "compartment": comp}))
-            mat, md, n, flags, origin = L.assemble_microbiome(tables, meta_df)
-            datasets.update(DS.microbiome_datasets(mat, md, n))
-            if len(flags):
-                disc = pd.concat([disc, flags], ignore_index=True)
-            for key, label in (("skin", "Skin microbiome"), ("gut", "Gut microbiome")):
-                if key not in datasets:
-                    status[label] = f"no {key} samples in the loaded files"
-                    continue
-                ids = set(datasets[key].md["sample"].astype(str))
-                used = sorted({origin[i] for i in ids if i in origin})
-                status[label] = f"{len(ids)} samples from {len(used)} file(s): {', '.join(used)}"
-        except Exception as exc:
-            status["Skin microbiome"] = status["Gut microbiome"] = f"not loaded: {exc}"
-    if by_mod.get("ceramides"):
-        try:
-            datasets["ceramides"] = ceramide_dataset(
-                [(_read_full(it["path"], it["sheet"], _mtime(it["path"])), it["study"], it["file"])
-                 for it in by_mod["ceramides"]])
-            status["Ceramides"] = f"loaded from {len(by_mod['ceramides'])} file(s)"
-        except Exception as exc:
-            status["Ceramides"] = f"not loaded: {exc}"
-    if by_mod.get("energy"):
-        try:
-            tables, enotes = {}, []
-            for it in by_mod["energy"]:
-                raw = _read_full(it["path"], it["sheet"], _mtime(it["path"]))
-                split, n = split_by_metadata(raw, it["part"], it["study"], combined)   # site from 'sample source'
-                enotes += n
-                for part, df in split.items():
-                    tables.setdefault(part, []).append((df, it["study"], it["file"]))
-            datasets["energy"] = energy_dataset(tables, enotes)
-            status["Energy metabolism"] = "loaded (" + ", ".join(f"{k}: {len(v)} file(s)" for k, v in tables.items()) + ")"
-        except Exception as exc:
-            status["Energy metabolism"] = f"not loaded: {exc}"
+            got = mod.load(by_mod[mod.name], ctx)
+        except Exception as exc:                                   # show the reason, keep going
+            for v in mod.views:
+                status[v.label] = f"not loaded: {exc}"
+            continue
+        datasets.update(got.datasets)
+        status.update(got.status)
+        notes += got.notes
+        if got.flags is not None and len(got.flags):
+            disc = pd.concat([disc, got.flags], ignore_index=True)
     tmap = None
     if datasets:
         notes += DS.harmonise(datasets, ref)
@@ -448,7 +419,7 @@ def _render_drive():
     meta_files = [(str(p), stdy.study) for stdy in studies for p in stdy.metadata]
     items = [_item_settings(it) for stdy in studies for it in stdy.items]
     loaded = set(st.session_state.get("drive_loaded", []))
-    chosen = [it for it in items if it["id"] in loaded and it["modality"] != "unknown"]
+    chosen = [it for it in items if it["id"] in loaded and it["modality"] != R.UNKNOWN]
     rank = st.session_state["cfg_rank"]
     meta_used, meta_match, match_notes = match_metadata(chosen, studies, rank) if chosen else ([], pd.DataFrame(), [])
     used_paths = {p for p, _ in meta_used}
@@ -475,7 +446,12 @@ def _render_drive():
     st.caption("The modality is recognised from the file's content; change it if it is wrong. Microbiome: skin or "
                "gut is taken from the metadata of every sample ('from metadata'); the file name is only checked "
                "against it. Nothing is loaded until you press Load.")
-    recognised = [it["id"] for it in items if it["modality"] != "unknown"]
+    recognised = [it["id"] for it in items if it["modality"] != R.UNKNOWN]
+    n_new = sum(it["modality"] == R.UNKNOWN and not str(it["why"]).startswith("cannot read") for it in items)
+    if n_new:
+        st.info(f"{n_new} data file(s) are not recognised by any modality. A new modality? Hermes drafts a dataset "
+                "card from the drive (`intake.py --write`, see intake/README.md); Claude then adds the modality "
+                "(modalities/README.md). Until then these files are skipped.")
     b1, b2, _ = st.columns([1, 1, 4])
     b1.button("Load all", type="primary", on_click=_toggle, args=(recognised, True), disabled=not recognised)
     b2.button("Unload all", on_click=_toggle, args=([it["id"] for it in items], False), disabled=not loaded)
@@ -490,16 +466,17 @@ def _render_drive():
         row[1].write(f"{it['modality folder'] + '/' if it['modality folder'] else ''}{it['file']}"
                      + (f"  \n*sheet {it['sheet']}*" if it["sheet"] else ""))
         st.session_state.setdefault(f"cfg_mod_{u}", it["modality"])
-        row[2].selectbox("modality", list(D.MODALITIES), format_func=D.MODALITIES.get, key=f"cfg_mod_{u}",
+        modality_choices = R.choices()
+        row[2].selectbox("modality", list(modality_choices), format_func=modality_choices.get, key=f"cfg_mod_{u}",
                          label_visibility="collapsed")
-        parts = D.PARTS[it["modality"]]
+        parts = R.parts(it["modality"])
         if st.session_state.get(f"cfg_part_{u}") not in parts:
             st.session_state[f"cfg_part_{u}"] = it["part"] if it["part"] in parts else parts[0]
         row[3].selectbox("part", parts, key=f"cfg_part_{u}", label_visibility="collapsed", disabled=len(parts) == 1)
         row[4].caption(it["why"] or "-")
         on = it["id"] in loaded
         row[5].button("Unload" if on else "Load", key=f"btn_{u}", on_click=_toggle, args=([it["id"]], not on),
-                      disabled=it["modality"] == "unknown" and not on, type="secondary" if on else "primary")
+                      disabled=it["modality"] == R.UNKNOWN and not on, type="secondary" if on else "primary")
 
     signature = (tuple(sorted((it["id"], it["modality"], it["part"], _mtime(it["path"])) for it in chosen)),
                  tuple((p, _mtime(p)) for p, _ in meta_used), rank)
@@ -578,7 +555,7 @@ def _overview_section(datasets):
                 st.markdown(f"**{c['study']}** · {c['disease']}")
                 st.caption(" · ".join(f"{g} {n}" for g, n in c["groups"].items()) + f" · {c['samples']} samples"
                            + (f"  \n{', '.join(c['timepoints'])}" if c["timepoints"] else ""))
-                st.markdown(" ".join(f":{O.CHIP.get(m, 'gray')}-background[{O.SHORT.get(m, m)}]"
+                st.markdown(" ".join(f":{R.colour(m)}-background[{R.short(m)}]"
                                      for m in c["modalities"]))
     count, hover = O.coverage(datasets)
     tab = O.overlap(datasets)
@@ -623,8 +600,8 @@ def _bundle_sections(bundle):
 
     st.subheader("Timepoints")
     st.caption("Samples of different modalities are matched on study, patient and timepoint. Every file has its "
-               "own labels, so each label is assigned to baseline, mid, mid2 or follow-up here (mid2: a second "
-               "visit between mid and follow-up). The proposal takes the "
+               "own labels, so each label is assigned to baseline, mid, mid2, follow-up or follow-up2 here (mid2 / "
+               "follow-up2: a second visit after mid / follow-up, kept apart). The proposal takes the "
                "earliest label of a study as baseline and the latest as follow-up: check it, especially where a "
                "file has only two of three visits. A blank or 'nvt' label counts as baseline.")
     # the metadata rows cover several timepoints and are matched to the microbiome labels above; they are not

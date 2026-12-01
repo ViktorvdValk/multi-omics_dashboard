@@ -54,5 +54,7 @@ def test_energy_dataset_uses_the_filter_and_ceramides_do_not():
 
 
 def test_discovery_uses_the_same_metabolite_list():
-    import discovery
-    assert discovery.METABOLITES is EL.METABOLITES
+    import modalities as R
+    for m in EL.METABOLITES:                    # every metabolite of THE list makes a table an energy table
+        head = pd.DataFrame([["LCAB_ID", m.capitalize()], ["x", "1"]])
+        assert R.recognise(head)[0] == "energy", m

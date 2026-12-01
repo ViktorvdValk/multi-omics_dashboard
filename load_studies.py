@@ -11,20 +11,16 @@ import pandas as pd
 
 import datasets as DS
 import skin_engine as E
+import study_config as SC
 
 
 DATA_ROOT = Path(os.environ.get("MULTIOMICS_DATA_ROOT", ""))
 FILTERED_SUFFIX = "_rel-abundance_filtered.tsv"
 
-# Every study maps to a LIST of Emu output folders. The faecal (FC) samples of 1947 are assumed to sit
-# in the shared 1806 folder; a metadata sample without a matching TSV is reported in the notes, so a
-# wrong assumption shows up immediately. Add folders here if gut samples live elsewhere.
-SHARED_SK_FC = Path("CHDR1806_SK_FC_and_CHDR1947_FC/output_emu_99_emu_db")
-STUDIES = {
-    "2230": [Path("CHDR2230_SK/output_emu_99_emu_db")],
-    "1947": [Path("CHDR1947_SK/output_emu_99_emu_db"), SHARED_SK_FC],
-    "1806": [SHARED_SK_FC],
-}
+# Manual loading: every study maps to a LIST of Emu output folders (studies.toml: manual.emu_folders). The faecal
+# (FC) samples of 1947 are assumed to sit in the shared 1806 folder; a metadata sample without a matching TSV is
+# reported in the notes, so a wrong assumption shows up immediately. Add folders in studies.toml.
+STUDIES = {s: [Path(f) for f in folders] for s, folders in SC.manual_emu_folders().items()}
 
 # Order of ALL severity labels from mildest (blue) to most severe (red), lower-case, as they appear after
 # loading (MF stages from the 'stage' column, psoriasis mild/moderate/severe derived from PASI). 'healthy' is
@@ -311,10 +307,11 @@ def looks_like_biotaviz(frame: pd.DataFrame) -> bool:
     return int((ids & names).sum()) >= 3
 
 
-def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.DataFrame, list[str]]:
-    """raw: the sheet read without header (all text). Returns (samples x taxa relative abundance at `rank`, notes)."""
-    if rank not in _RANK_POSITION:
-        raise ValueError(f"Rank {rank!r} is not a Biotaviz level; use one of {sorted(_RANK_POSITION)}")
+SAME_PROFILE = 0.005      # two reads of one sample agree when no taxon differs by more than this share
+
+
+def _biotaviz_parts(raw: pd.DataFrame, label: str = "") -> tuple:
+    """(values: rows x samples, depth, level, name, notes) of a Biotaviz sheet read without header (all text)."""
     notes = []
     first = raw.iloc[:, 0].astype(str).str.strip()
     head = first.str.lower().str.startswith("#class")
@@ -340,14 +337,58 @@ def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.Dat
         notes.append(f"{label}: sample column(s) appear twice, the first is used: {list(pd.Index(samples)[twice][:8])}")
         values = values.loc[:, ~twice]
     depth = body.iloc[:, 0].astype(str).str.strip().str.rstrip(".").str.count(r"\.")
+    return values, depth, level, name, notes
+
+
+def _proportion_scale(values: pd.DataFrame, depth: pd.Series) -> float | None:
+    """1 or 100 when the taxon rows hold proportions while the root row holds the read count (the 'relative'
+    companion export of a Biotaviz tree); None for a tree of read counts (its first level sums to about the root)."""
+    if not (depth > 0).any():
+        return None
+    root = values[(depth == 0).values].sum(axis=0)
+    kids = values[(depth == depth[depth > 0].min()).values].sum(axis=0)
+    ok = (root > 0) & (kids > 0)
+    if not ok.any():
+        return None
+    med_kids, med_root = float(kids[ok].median()), float(root[ok].median())
+    for scale in (1.0, 100.0):
+        if abs(med_kids - scale) <= 0.05 * scale and med_root > 5 * scale:
+            return scale
+    return None
+
+
+def biotaviz_values(raw: pd.DataFrame) -> str:
+    """'read counts' or 'proportions' (taxon rows as proportions of each sample), '' if it cannot be told."""
+    try:
+        values, depth, _, _, _ = _biotaviz_parts(raw)
+    except Exception:
+        return ""
+    if values.empty or not (depth == 0).any():
+        return ""
+    return "proportions" if _proportion_scale(values, depth) else "read counts"
+
+
+def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.DataFrame, list[str]]:
+    """raw: the sheet read without header (all text). Returns (samples x taxa relative abundance at `rank`, notes).
+    A tree of read counts is divided by the root (all reads of the sample); a tree whose taxon rows already hold
+    proportions (the companion export, root = reads) is read as proportions. Both give the same profile."""
+    if rank not in _RANK_POSITION:
+        raise ValueError(f"Rank {rank!r} is not a Biotaviz level; use one of {sorted(_RANK_POSITION)}")
+    values, depth, level, name, notes = _biotaviz_parts(raw, label)
     root = values[(depth == 0).values].sum(axis=0)
     if not (root > 0).any():
         raise ValueError(f"{label}: no root row with read counts ('1.  no - Root')")
+    scale = _proportion_scale(values, depth)
+    if scale:
+        kids = values[(depth == depth[depth > 0].min()).values].sum(axis=0)
+        root = pd.Series(scale, index=root.index).where((root > 0) & (kids > 0), 0.0)
+        notes.append(f"{label}: the taxon rows hold proportions (a sample sums to {scale:g}), not read counts: "
+                     "read as proportions")
     at_rank = values[(level == rank).values]
     taxa = name[(level == rank).values].values
     if at_rank.empty:
         raise ValueError(f"{label}: no rows of rank '{rank}' (levels found: {sorted(set(level.dropna()))})")
-    mat = at_rank.groupby(taxa).sum().T                            # samples x taxa (reads)
+    mat = at_rank.groupby(taxa).sum().T                            # samples x taxa (reads, or proportions)
     rest = (root - mat.sum(axis=1)).clip(lower=0)
     if (rest > 0).any():
         mat["Unclassified"] = mat.get("Unclassified", 0) + rest
@@ -423,7 +464,7 @@ def assemble_microbiome(tables: list, metadata_file
     # (Recovery of data-file samples missing from the metadata is done in load_bundle_drive,
     # before the combined metadata file is written, so the file and the loaded data agree.)
     # a sample is identified by study + sample_id: the same id (e.g. a barcode) may be used in two studies
-    parts, origin, seen = [], {}, {}
+    parts, origin, seen, first_row, same_profile = [], {}, {}, {}, 0
     for mat, info in tables:
         rename, unknown = {}, []
         for sample in mat.index:
@@ -462,12 +503,19 @@ def assemble_microbiome(tables: list, metadata_file
                               "files": info["file"], "rule": "the metadata site is used"})
             if (study, sid) in seen:
                 first = seen[(study, sid)]
+                fm, fs = first_row[(study, sid)]
+                a, b = fm.loc[fs], mat.loc[sample]
+                taxa = a.index.union(b.index)
+                if float((a.reindex(taxa, fill_value=0) - b.reindex(taxa, fill_value=0)).abs().max()) <= SAME_PROFILE:
+                    same_profile += 1                 # e.g. the read-count and the proportions export of one sample
+                    continue
                 flags.append({"kind": "microbiome sample", "study": study, "item": sid, "field": "file",
                               "used": first, "values": f"{first}; {info['file']}",
                               "files": f"{first}; {info['file']}", "rule": "in two files: the first is used"})
                 continue
             rename[sample] = (study, sid)
             seen[(study, sid)] = info["file"]
+            first_row[(study, sid)] = (mat, sample)
             origin.setdefault(sid, info["file"])
         if unknown:
             notes.append(f"{info['file']}: {len(unknown)} sample(s) are not a skin or gut sample_id of the metadata "
@@ -476,6 +524,9 @@ def assemble_microbiome(tables: list, metadata_file
             keep = mat.loc[list(rename)]
             keep.index = pd.MultiIndex.from_tuples([rename[s] for s in keep.index], names=["study", "sample"])
             parts.append(keep)
+    if same_profile:
+        notes.append(f"{same_profile} sample(s) are in two files with the same profile (e.g. a read-count and a "
+                     "proportions export of the same samples): the first file is used (read counts first)")
     if not parts:
         some = sorted(all_samples)[:4]
         ids = metadata_source.loc[metadata_source["sample_id"].ne(""), "sample_id"].tolist()[:4]

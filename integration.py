@@ -54,6 +54,33 @@ class View:
     note: str = ""                   # e.g. samples left out because they fell on the same unit
 
 
+# =============================================================== the three SKINERGY integration approaches
+APPROACHES = {
+    "lesional site": ("Lesional site biology: every modality measured in lesional skin (biopsy, tape strip, swab, "
+                      "MALDI section), combined on the same patients and visits."),
+    "systemic": ("Systemic effects: lesional skin together with blood and plasma (circulating proteins, "
+                 "metabolites, blood transcriptome)."),
+    "cross-disease": ("Cross-disease: the lesional views of all diseases in one space; colour by group or disease and "
+                      "test it, to separate mechanisms shared by diseases from disease-specific ones."),
+}
+SYSTEMIC_SITES = ("plasma", "blood", "serum")
+APPROACH_COLOUR = {"cross-disease": "group"}                          # metadata colour an approach starts with
+
+
+def approach_views(views: dict, approach: str) -> list:
+    """The view names an approach starts from (the user can change them). Systemic: lesional and systemic views
+    alternate, so that the first four (shown side by side) hold both."""
+    lesional = [n for n, v in views.items() if v.site == "lesional"]
+    if approach == "systemic":
+        systemic = [n for n, v in views.items() if v.site in SYSTEMIC_SITES]
+        mixed = [n for pair in zip(lesional, systemic) for n in pair]
+        n = min(len(lesional), len(systemic))
+        return mixed + lesional[n:] + systemic[n:]
+    if approach in ("lesional site", "cross-disease"):
+        return lesional
+    return list(views)
+
+
 # =============================================================== units and views
 def filter_md(md, f):
     m = md[md["study"].isin(f["studies"]) & md["group"].isin(f["groups"]) & md["severity"].isin(f["severities"])]

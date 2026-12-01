@@ -1,6 +1,6 @@
 # 0002: Demo data in line with the real data
 
-- **Status:** in progress (part 1 done; part 2 open)
+- **Status:** done (part 1: patch 0021; part 2: hermes, report 0002; its problems: task 0003)
 - **Owner:** Claude (part 1: spec format, generator, tests), hermes (part 2: fill `demo_spec.toml` from the real drive)
 - **Patch:** 0021 (part 1)
 

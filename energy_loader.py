@@ -23,9 +23,11 @@ import re
 import pandas as pd
 
 import datasets as DS
+import modalities as R
+import study_config as SC
 
 FEATURE_ALIASES = ("metabolite", "analyte", "parameter", "test", "compound", "marker", "feature", "variable")
-DEFAULT_STUDY = "1806"          # used when a file has no study column
+DEFAULT_STUDY = SC.manual_energy_study()    # used when a file has no study column (studies.toml: manual.energy)
 SKIN_SITES = ("lesional", "non-lesional")
 SITE_TITLES = {"blister-unlabelled": "blister (patient, no site label)"}
 
@@ -127,7 +129,7 @@ def energy_dataset(tables: dict, notes_in=()) -> DS.Dataset:
             tidy["site"] = specimen
             tidy["_second_lesion"] = False
         parts.append(tidy)
-    ds = DS.abundance_dataset("energy", "Energy metabolism", pd.concat(parts, ignore_index=True), notes, "metabolite")
+    ds = DS.abundance_dataset("energy", R.label("energy"), pd.concat(parts, ignore_index=True), notes, "metabolite")
     ds.site_titles = dict(SITE_TITLES)
     ds.healthy_sites = ("blister",)                       # a healthy volunteer's unlabelled blister -> 'healthy'
     ds.patient_site = {"blister": "blister-unlabelled"}   # a patient's unlabelled blister stays apart

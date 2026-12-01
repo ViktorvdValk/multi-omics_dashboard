@@ -6,12 +6,14 @@ import streamlit as st
 import skin_engine as E
 import skin_plots as P
 import analysis as A
+import modalities as R
+from views import _cohort as CO
 from views import _common as C
 from views import _literature as LV
 
 
 def render(compartment):
-    ds = C.get_dataset(compartment, f"{compartment.capitalize()} microbiome")
+    ds = C.get_dataset(compartment, R.title(compartment))
     if ds is None:
         return
     st.title(ds.label)
@@ -35,7 +37,11 @@ def render(compartment):
                average=S.timepoint_mode == "average")
     box_levels, box_colors = (po["levels"], P.scale_colors(po["levels"])) if by_ls else (levels, colors)
 
-    tabs = st.tabs(["Overview", "Composition", "Diversity", "Taxa", "Statistical analysis", "Literature"])
+    cohort = CO.tabs_for(ds)                       # Response, Cross-disease, Subtypes (views/_cohort.py)
+    tabs = st.tabs(["Overview", "Composition", "Diversity", "Taxa", "Statistical analysis", "Literature"] + cohort)
+    for i, name in enumerate(cohort, start=6):
+        with tabs[i]:
+            CO.render_tab(name, ds, compartment)
     with tabs[0]:
         C.overview(md, int((mat > 0).any().sum()), f"{rank.capitalize()}-level taxa")
         LV.summary(ds, md)

@@ -1,0 +1,57 @@
+# Example mapping for a FAIR (ISA-Tab) copy, made for the SYNTHETIC demo drive (blister energy metabolism, 1806).
+# Used only by fair_isa.py, and only when the maintainer asks for a FAIR copy of a NEW dataset (intake/FAIR.md).
+# Column names and labels only: no ids, dates, file names, paths or values. Check: python fair_isa.py --check <this file>
+format = 1
+
+[investigation]
+identifier = "CHDR-multiomics"
+title = "Skin, gut and blister multi-omics in cutaneous inflammatory disease"
+description = "Studies of the CHDR multi-omics dashboard; one study per FAIR copy."
+
+[study]
+title = ""            # empty: the study's name from studies.toml
+description = ""      # empty: the card's description
+
+[data]
+layout = "samples_x_features"     # samples_x_features | features_x_samples | long
+sample_column = "LCAB_ID"
+skip_columns = ["Subj_ID", "Sampling_time"]   # columns of the data file that are not measurements
+decimal = "comma"                 # point | comma
+unit = "relative concentration"
+
+[metadata]
+sample_column = "sample_id"
+subject_column = "subject"
+timepoint_column = "timepoint"
+site_column = "sample_source"
+group_column = "group"
+stage_column = "stage"
+global_severity_column = "global_severity"
+
+# the site labels of the metadata: organism part (a vocabulary.toml term), lesion status and material (plain text)
+[sites."blister perilesional"]
+organism_part = "skin of body"
+lesion_status = "perilesional"
+material = "suction blister fluid"
+
+[sites."blister non-lesional"]
+organism_part = "skin of body"
+lesion_status = "non-lesional"
+material = "suction blister fluid"
+
+[sites.blister]
+organism_part = "skin of body"
+lesion_status = "healthy skin"
+material = "suction blister fluid"
+
+# the group labels of the metadata: a disease (a vocabulary.toml term) or "healthy"
+[groups]
+psoriasis = "psoriasis"
+healthy = "healthy"
+
+[assay]
+measurement = "metabolite profiling assay"
+technology = "mass spectrometry assay"
+platform = ""
+collection = "Suction blister fluid from a lesional and a non-lesional site per patient, one site per healthy volunteer."
+measurement_protocol = "TCA-cycle intermediates"
