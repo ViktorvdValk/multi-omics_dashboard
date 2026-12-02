@@ -30,7 +30,7 @@ import guards as G
 
 FILE = Path(__file__).resolve().with_name("studies.toml")
 CANONICAL = ("screening", "baseline", "mid", "mid2", "follow-up", "follow-up2")   # skin_engine.TIMEPOINT_ORDER
-STUDY_KEYS = {"name", "diseases", "id_prefixes", "timepoints", "manual"}
+STUDY_KEYS = {"name", "diseases", "id_prefixes", "timepoints", "manual", "observational"}
 DISEASE_KEYS = {"labels", "stages", "global_score", "local_score", "response", "related"}
 RESPONSE_KEYS = {"score", "rule", "responder", "partial", "complete", "name"}
 RESPONSE_RULES = ("reduction", "at_most")
@@ -62,6 +62,11 @@ def studies() -> list:
 def timepoint_overrides() -> dict:
     return {(str(s), str(label).strip()): tp for s, st in config().get("studies", {}).items()
             for label, tp in st.get("timepoints", {}).items()}
+
+
+def observational(study) -> bool:
+    """A study without a study treatment: a change of score over time is the natural course, not a response."""
+    return bool(config().get("studies", {}).get(str(study), {}).get("observational", False))
 
 
 def id_prefixes() -> dict:
@@ -158,6 +163,8 @@ def check(cfg: dict) -> list:
         for d in st.get("diseases", []):
             if d not in diseases:
                 problems.append(f"{where}.diseases: {d!r} is not in [diseases]")
+        if not isinstance(st.get("observational", False), bool):
+            problems.append(f"{where}.observational must be true or false")
         prefixes = st.get("id_prefixes", [])
         if not prefixes or str(prefixes[0]) != s:
             problems.append(f"{where}.id_prefixes: the first prefix must be the study number")

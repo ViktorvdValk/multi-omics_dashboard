@@ -181,3 +181,44 @@ def test_size_factors_resist_a_few_large_changes():
     counts.iloc[3:, :10] *= 20                                          # ten genes go up 20x in half the samples
     sf = OL.size_factors(counts)
     assert sf.max() / sf.min() < 1.3                                    # CPM would shift every other gene
+
+
+def test_treatment_comes_from_the_metadata(bundle):
+    b, _ = bundle
+    md = b["datasets"]["transcriptomics"].md
+    pat = md.drop_duplicates("patient").set_index("patient")
+    assert set(pat.loc[pat["group"].eq("healthy"), "treatment"]) == {""}
+    assert set(pat.loc[~pat["group"].eq("healthy"), "treatment"]) == {"treatment A", "treatment B"}
+    t = RS.classify(md)
+    assert set(t["treatment"]) == {"treatment A", "treatment B"}
+    assert "treatment" in RS.summary(t).index.names
+    z, info = ST.patient_profiles(b["datasets"]["transcriptomics"].values, md, "lesional", "baseline", "AD")
+    labels = ST.cluster(z, k=2)["labels"]
+    assert "treatment" in set(ST.associations(labels, info)["variable"])
+
+
+def test_an_observational_study_has_no_response(bundle, tmp_path, monkeypatch):
+    b, _ = bundle
+    md = b["datasets"]["transcriptomics"].md
+    text = SC.FILE.read_text(encoding="utf-8") + (
+        f'\n[studies.{MS.STUDY}]\nname = "demo"\ndiseases = ["AD", "psoriasis", "HS", "CSU", "CLE", "MF"]\n'
+        f'id_prefixes = ["{MS.STUDY}"]\nobservational = true\n')
+    new = tmp_path / "studies.toml"
+    new.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("MULTIOMICS_STUDIES", str(new))
+    SC.reload()
+    try:
+        assert SC.check_file() == []
+        assert RS.classify(md).empty
+        assert RS.observational_studies(md) == [MS.STUDY]
+    finally:
+        monkeypatch.delenv("MULTIOMICS_STUDIES")
+        SC.reload()
+    assert SC.observational("2230") and not SC.observational("1806")
+    assert len(RS.classify(md)) == 6 * MS.PER_GROUP
+
+
+def test_treatment_column_spellings_are_recognised():
+    import discovery as D
+    df = D._std_columns(pd.DataFrame({"Sample ID": ["S1"], "Treatment arm": ["X"]}))
+    assert "treatment" in df.columns and "sample_id" in df.columns

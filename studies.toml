@@ -76,10 +76,13 @@ related = ["psoriasis", "AD"]
 # id_prefixes: the prefixes of ids that carry a patient number (<prefix>_<number>); the first is the study number.
 #   An id with two studies' prefixes (<a>_<n>_<b>_<m>) links one person in two studies.
 # manual: for manual loading only (Data setup > Manual loading).
+# observational: true for a study without a study treatment; its patients get no response (a change of score is
+#   the natural course). Patients' treatments come from the metadata's `treatment` column, not from here.
 
 [studies.2230]
 name = "CTCL"
 diseases = ["MF"]
+observational = true
 id_prefixes = ["2230", "1393"]
 timepoints = { "1" = "baseline", "2" = "follow-up" }
 manual = { emu_folders = ["CHDR2230_SK/output_emu_99_emu_db"] }

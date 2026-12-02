@@ -37,7 +37,7 @@ import skin_engine as E
 import study_config as SC
 
 MD_COLS = ["study", "sample", "patient", "site", "group", "severity", "skin_type", "timepoint", "pasi", "body_site",
-           "lesion_rank", "lesion", "local_severity", "global_severity", "healthy_match", "person"]
+           "lesion_rank", "lesion", "local_severity", "global_severity", "healthy_match", "person", "treatment"]
 # person: the patient, or for a patient who is in two studies one id for both study patients ('1947|13 = 2230|22');
 # permutation tests that pool studies move a person's samples together (see harmonise and skin_engine.make_permuter)
 # location codes of a patient's second, less severe lesion in the concentration tables (first lesion: l1 / x1 / tl)
@@ -160,6 +160,7 @@ def microbiome_datasets(mat: pd.DataFrame, md: pd.DataFrame, notes=()) -> dict:
     parts = md["patient"].astype(str).str.split("|", n=1, expand=True)
     md["patient"] = parts[0].map(norm_study) + "|" + parts[1].map(norm_subject)
     md["person"] = md["patient"]                             # linked across studies in harmonise
+    md["treatment"] = ""                                     # from the metadata file (apply_patient_metadata)
     raw_tp = norm_timepoint(md["timepoint"])
     pseudo = float(mat.values[mat.values > 0].min() / 2)
     clr_all = E.clr_by_compartment(mat, md, pseudo)          # once, on everything: independent of filters
@@ -303,6 +304,7 @@ def abundance_dataset(name, label, tidy, notes, feature_label) -> Dataset:
     md["lesion"] = pd.array(first["lesion"].values, dtype="string") if "lesion" in first else pd.array([""] * len(first), dtype="string")
     md["healthy_match"] = ""
     md["person"] = md["patient"]                             # linked across studies in harmonise
+    md["treatment"] = ""                                     # from the metadata file (apply_patient_metadata)
     second = (first["_second_lesion"].eq(True).values if "_second_lesion" in first
               else np.zeros(len(first), bool))
     md["lesion_rank"] = np.where(md["site"].eq("lesional"), np.where(second, 2.0, 1.0), np.nan)
@@ -481,11 +483,14 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
             return E.HEALTHY
         return vals[0]
     by_patient = pd.DataFrame({"patient": patient, "group": _text(get("group")),
+                               "treatment": _text(get("treatment")),
                                "skin_first": compartment.ne("skin").astype(int),
                                "stage": _text(get("stage")).str.lower().replace({"none": "", "unknown": "", "nan": ""})})
     by_patient = by_patient.sort_values("skin_first", kind="stable").groupby("patient")
     group = by_patient["group"].agg(lambda g: one_group(g.tolist()))
     stages = by_patient["stage"].agg(lambda g: sorted({v for v in g if v}))
+    # the patient's study treatment(s): every distinct value in the file, in order ('a; b' after a switch)
+    treatment = by_patient["treatment"].agg(lambda g: "; ".join(dict.fromkeys(v for v in g if v)))
     several = stages[stages.map(len) > 1]
     if len(several):
         notes.append(f"[metadata] {len(several)} patient(s) have more than one stage (e.g. {several.index[0]}: "
@@ -501,7 +506,8 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
     healthy = group.eq(E.HEALTHY)
     severity = severity.mask(healthy, E.HEALTHY)
     patients = pd.DataFrame({"group": group.where(group.notna(), "unspecified"),
-                             "severity": severity.where(severity.notna(), "unspecified"), "pasi": pasi})
+                             "severity": severity.where(severity.notna(), "unspecified"), "pasi": pasi,
+                             "treatment": treatment.reindex(group.index).fillna("").mask(healthy, "")})
 
     local = L.local_severity_values(m, site)
     skin_type = _text(get("region")).str.lower().map(E.SKIN_ALIASES).where(compartment.ne("gut"))
@@ -575,16 +581,18 @@ def _link_persons(m: pd.DataFrame, study: pd.Series, patient: pd.Series) -> tupl
 
 
 def apply_patient_metadata(datasets: dict, ref: MetadataReference | None) -> list:
-    """group, severity and PASI of every sample from the metadata file (by patient). Patients not in the file:
-    'unspecified'."""
+    """group, severity, PASI and treatment of every sample from the metadata file (by patient). Patients not in
+    the file: 'unspecified', no treatment."""
     notes = []
     for name, ds in datasets.items():
         md = ds.md
         pat = (ref.patients.reindex(md["patient"].astype(str)) if ref is not None
-               else pd.DataFrame(index=md["patient"].astype(str), columns=["group", "severity", "pasi"]))
+               else pd.DataFrame(index=md["patient"].astype(str), columns=["group", "severity", "pasi", "treatment"]))
         md["group"] = pd.array(pat["group"].where(pat["group"].notna(), "unspecified").values, dtype=object)
         md["severity"] = pd.array(pat["severity"].where(pat["severity"].notna(), "unspecified").values, dtype=object)
         md["pasi"] = pd.to_numeric(pat["pasi"], errors="coerce").values
+        tr = pat["treatment"] if "treatment" in pat else pd.Series("", index=pat.index)
+        md["treatment"] = pd.array(tr.where(tr.notna(), "").astype(object).values, dtype=object)
         missing = pat["group"].isna().values
         if missing.any():
             notes.append(f"[{name}] {md.loc[missing, 'patient'].nunique()} patient(s) are not in the metadata file "

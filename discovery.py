@@ -55,7 +55,10 @@ META_ALIASES = {"sample_id": ["sample_id", "sampleid", "sample", "sample_name", 
                 "timepoint": ["timepoint", "time_point", "visit", "sampling_time"],
                 "lesion_status": ["lesion_status", "lesion", "location"],
                 "global_severity": ["global_severity", "pasi_score", "mswat"],
-                "local_severity": ["local_severity", "lesion_severity"]}
+                "local_severity": ["local_severity", "lesion_severity"],
+                # the patient's study treatment (empty for healthy volunteers and observational studies)
+                "treatment": ["treatment", "therapy", "study_treatment", "treatment_arm", "intervention",
+                              "study_drug"]}
 
 
 @dataclass
@@ -333,6 +336,7 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
             "timepoint": get("visit") or get("sampling_time") or get("occ") or get("occasion"),
             "group": group, "stage": stage,
             "global_severity": get("global_severity"), "local_severity": local_sev,
+            "treatment": next((get(c) for c in META_ALIASES["treatment"] if get(c)), ""),
             "diagnosis": diag, "lesion_type": lt,
             "fitzpatrick_score": get("fitzpatrick_score") or get("fitzpatrick"),
             "region_location": get("geographic_location_(country_and_or_sea)") or get("geographic_location"),

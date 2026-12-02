@@ -1,6 +1,6 @@
 # 0003: What the real data showed (report 0002): second visits, Biotaviz proportions, stage labels
 
-- **Status:** open
+- **Status:** in progress (hermes report written 2026-12-01; awaiting checker)
 - **Owner:** Claude (code, patch 0030), hermes (run on the real data, report)
 - **Patch:** 0030 (after 0025–0029, rebased on `main`)
 

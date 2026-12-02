@@ -18,6 +18,10 @@ metadata files inside myDRE when it is needed (see `docs/decisions.md`), never w
 
 - Healthy controls have one sample per modality, at a single visit (label `0` or `nvt`). In the dashboard they are
   the healthy reference at every timepoint.
+- Treatment: 2230 is observational (no study treatment; per the maintainer, December 2026), so no response is
+  computed for its patients (`studies.toml`: `observational = true`). 1947 and 1806 are not marked observational, so
+  the Response tab uses them **(to check)**. None of the current metadata files has a treatment column; the SKINERGY
+  metadata will.
 - Some patients are in both 2230 and 1947 (see "Patients and ids").
 
 ## Modalities

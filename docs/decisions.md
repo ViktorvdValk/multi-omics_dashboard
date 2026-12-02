@@ -18,6 +18,10 @@ so in the old one.
 - **Subtypes: k-means on the most variable features, centred, at least 3 patients per cluster.** *Why:* z-scoring
   every gene let noise dominate, and the best silhouette chose clusters of one patient.
 - **1806 `111` / `112` and 1947 `61` / `62` are confirmed as two visits** (follow-up / follow-up2, mid / mid2).
+- **Treatment is a patient-level metadata field; an observational study gets no response.** The metadata's
+  `treatment` column (SKINERGY will have one) is carried to every dataset like the group; the Response tab works per
+  treatment. 2230 is `observational = true` in `studies.toml`. *Why:* in a study without a study treatment a change
+  of score is the natural course, and responders to different treatments can differ for that reason alone.
 
 ## 2026-12-01: timepoints and scores
 

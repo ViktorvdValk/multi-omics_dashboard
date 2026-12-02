@@ -21,6 +21,8 @@ INVENTED effects (on the log scale, lesional skin unless said), so the tests can
     MF         TOX, GATA3, CCR4 +1.5
     response   half of the patients respond (score -80 to -90%, UAS7 at most 5); in responders the lesional
                effects shrink to 20% by M3 and 10% by M6, in non-responders they stay at 90%
+    treatment  the metadata's treatment column: the first four patients of every disease 'treatment A', the other
+               four 'treatment B' (independent of response and subtype); healthy volunteers none
 """
 from __future__ import annotations
 
@@ -123,7 +125,8 @@ def make(out: str, seed: int = 11) -> tuple[str, dict]:
                     frac = rng.uniform(0.80, 0.90) if responder else rng.uniform(0.05, 0.30)
                     score = b * (1 - (frac if visit == "M6" else frac * 0.8))
                 base = {"study": STUDY, "subject": str(subj), "group": label, "timepoint": visit,
-                        "global_severity": round(score, 1) if not np.isnan(score) else "", "stage": ""}
+                        "global_severity": round(score, 1) if not np.isnan(score) else "", "stage": "",
+                        "treatment": "" if healthy else ("treatment A" if i < PER_GROUP // 2 else "treatment B")}
                 info = {"disease": disease, "responder": responder, "subtype": subtype, "visit": visit, "score": score}
                 skin_sites = ("",) if healthy else ("lesional", "non-lesional")
                 for les in skin_sites:
@@ -145,7 +148,7 @@ def make(out: str, seed: int = 11) -> tuple[str, dict]:
                     meta.append({**base, "sample_id": s, "sample_source": source, "lesion_status": ""})
                     samples[kind].append((s, kind, info))
     pd.DataFrame(meta)[["sample_id", "study", "subject", "group", "timepoint", "sample_source", "lesion_status",
-                        "global_severity", "stage"]].to_csv(study / "metadata" / "SKINERGY_metadata_V1.csv", index=False)
+                        "global_severity", "stage", "treatment"]].to_csv(study / "metadata" / "SKINERGY_metadata_V1.csv", index=False)
 
     # ---------------------------------------------------------------- transcriptomics (genes x samples counts)
     def counts(rows, systemic=False):

@@ -51,13 +51,24 @@ def response_tab(ds, key: str):
     st.caption("Response per patient from the global score at baseline and at a later visit; the rule per disease is "
                "set in studies.toml (" + "; ".join(f"{d}: {r.get('name')}" for d, r in rules.items() if r) + "). "
                + NOTE)
-    c1, c2, c3 = st.columns(3)
+    skipped = RS.observational_studies(md)
+    if skipped:
+        st.caption(f"No response for study {', '.join(skipped)}: observational (no study treatment; studies.toml), "
+                   "so a change of score is the natural course.")
+    c1, c2, c3, c4 = st.columns(4)
     at = c1.selectbox("Response at", ["latest visit"] + tps, key=f"{key}_resp_at")
     table = RS.classify(md, None if at == "latest visit" else at)
     if table.empty or table["response"].isna().all():
         st.info("No response can be computed: it needs patients of a disease with a response rule and a global "
-                "severity score at baseline and at a later visit.")
+                "severity score at baseline and at a later visit, in a study that is not observational.")
         return
+    treatments = sorted({t for t in table["treatment"] if t})
+    if treatments:
+        choice = c4.selectbox("Treatment", ["all treatments"] + treatments, key=f"{key}_resp_tr",
+                              help="From the metadata's treatment column. Responders to different treatments can "
+                                   "differ for that reason alone: compare within one treatment where you can.")
+        if choice != "all treatments":
+            table = table[table["treatment"].eq(choice)]
     C.table(RS.summary(table).reset_index())
     with st.expander("Response per patient"):
         C.table(_fmt(table.reset_index()))
@@ -166,8 +177,10 @@ def tabs_for(ds) -> list:
     """The tab names this module adds (only those that can say something for this dataset)."""
     groups = {SC.disease_of(g) for g in ds.md["group"].dropna().astype(str)} - {None}
     healthy = ds.md["group"].astype(str).str.lower().eq("healthy").any()
+    treated = {SC.disease_of(g) for g, s in zip(ds.md["group"].astype(str), ds.md["study"].astype(str))
+               if not SC.observational(s)} - {None}          # observational studies get no response
     out = []
-    if any(SC.response_rule(d) for d in groups) and ds.md["timepoint"].nunique() > 1:
+    if any(SC.response_rule(d) for d in treated) and ds.md["timepoint"].nunique() > 1:
         out.append("Response")
     if groups and healthy:
         out.append("Cross-disease")

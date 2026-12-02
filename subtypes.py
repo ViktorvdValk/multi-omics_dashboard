@@ -13,7 +13,7 @@ CLUSTERS  k-means (k-means++ starts, 20 runs, the run with the lowest within-clu
           chosen among the solutions whose smallest cluster has at least 3 patients: one or two patients are no
           subtype.
 WHAT THEY ARE  per cluster the features most above / below the mean, and how clusters relate to disease, global
-          severity and response (Kruskal-Wallis or chi-square). Exploratory: clusters always exist; whether they mean
+          severity, treatment and response (Kruskal-Wallis or chi-square). Exploratory: clusters always exist; whether they mean
           something has to be shown in another cohort (as for the atopic dermatitis serum clusters in the literature).
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ N_INIT = 20
 def patient_profiles(values: pd.DataFrame, md: pd.DataFrame, site: str = "lesional", timepoint: str = "baseline",
                      disease: str | None = None, scale: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(patients x the most variable features, centred (scale=True: z-scored); patient info: study, disease,
-    global severity)."""
+    global severity, treatment)."""
     mask = md["site"].astype(str).eq(site)
     if timepoint:
         mask &= md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str).eq(timepoint)
@@ -60,7 +60,10 @@ def patient_profiles(values: pd.DataFrame, md: pd.DataFrame, site: str = "lesion
         "study": sel.groupby(sel["patient"].astype(str))["study"].first(),
         "disease": dis[mask].groupby(sel["patient"].astype(str)).first(),
         "global severity": pd.to_numeric(sel["global_severity"], errors="coerce").groupby(
-            sel["patient"].astype(str)).median()}).reindex(z.index)
+            sel["patient"].astype(str)).median(),
+        "treatment": (sel["treatment"].astype(object).where(sel["treatment"].notna(), "").astype(str)
+                      if "treatment" in sel else pd.Series("", index=sel.index)).groupby(
+            sel["patient"].astype(str)).agg(lambda g: "; ".join(dict.fromkeys(v for v in g if v)))}).reindex(z.index)
     return z, info
 
 
@@ -140,7 +143,7 @@ def cluster_features(z: pd.DataFrame, labels: pd.Series, top: int = 8) -> pd.Dat
 
 
 def associations(labels: pd.Series, info: pd.DataFrame, response: pd.Series | None = None) -> pd.DataFrame:
-    """How the clusters relate to disease, global severity and response."""
+    """How the clusters relate to disease, global severity, treatment and response."""
     rows = []
     sev = info["global severity"].reindex(labels.index)
     groups = [sev[labels == c].dropna() for c in sorted(labels.unique())]
@@ -153,6 +156,7 @@ def associations(labels: pd.Series, info: pd.DataFrame, response: pd.Series | No
                      "summary": "; ".join(f"cluster {c}: median {g.median():.1f}" for c, g in
                                           zip(sorted(labels.unique()), groups) if len(g))})
     for name, var in (("disease", info["disease"].reindex(labels.index)),
+                      ("treatment", info["treatment"].reindex(labels.index) if "treatment" in info else None),
                       ("response", None if response is None else response.reindex(labels.index))):
         if var is None:
             continue

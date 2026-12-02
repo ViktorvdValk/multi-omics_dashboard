@@ -102,8 +102,10 @@ name to `METABOLITES` in `energy_loader.py`.
 
 ## Metadata: the single source for every dataset
 
-Group, stage / severity, PASI, global severity, local severity, skin type and body site come **only** from
-the metadata file, for every dataset. Columns like these in a ceramide or energy file (`group`, `stage`,
+Group, stage / severity, PASI, global severity, local severity, skin type, body site and treatment come
+**only** from the metadata file, for every dataset. The treatment is the patient's study treatment (column
+`treatment`, or `therapy`, `study_treatment`, `treatment_arm`, `intervention`, `study_drug`; several values of one
+patient are joined, e.g. after a switch); healthy volunteers and observational studies have none. Columns like these in a ceramide or energy file (`group`, `stage`,
 `pasi`, `global_severity`, `local_severity`, `region`, `region_location` ...) are ignored; the loading
 notes list them. The microbiome samples are rows of the metadata file. A sample of another dataset is
 matched to a metadata row:
@@ -116,7 +118,7 @@ matched to a metadata row:
    lesional sample without a lesion code, of a patient with several lesions at that visit, gets no local
    severity (noted).
 
-Patient-level fields (group, severity, PASI) need only the patient; the global severity is the value of
+Patient-level fields (group, severity, PASI, treatment) need only the patient; the global severity is the value of
 that visit (study + patient + timepoint) in the metadata file. The timepoint of a metadata row is the
 mapping of the microbiome timepoint labels (same file); labels no microbiome sample uses appear in the
 timepoint table as "Metadata file". Data setup > "Check every sample against the metadata file" shows,
@@ -194,7 +196,8 @@ number is used as written; it must mean the same thing for every ceramide in the
   Ratios you define (for example succinate / fumarate) are added as summary indices.
 - **Response / Cross-disease / Subtypes tabs** (every single-modality page where they apply; exploratory, on all
   samples of the dataset): responders against non-responders (response per patient from the disease's score and
-  rule in `studies.toml`; features at baseline and their change, Mann-Whitney U with Benjamini-Hochberg q);
+  rule in `studies.toml`, per treatment when the metadata has one, none for an observational study such as 2230;
+  features at baseline and their change, Mann-Whitney U with Benjamini-Hochberg q);
   each disease against healthy volunteers and which features are shared, specific or opposite between diseases;
   clusters of patients (k-means on principal components) and how they relate to disease, severity and response.
 - **SKINERGY drafts** (`docs/skinergy.md`): pages for transcriptomics, proteomics, lipidomics, plasma metabolomics,

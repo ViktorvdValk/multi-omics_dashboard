@@ -6,7 +6,10 @@ RESPONSE  from the metadata's global_severity (the disease's global score: EASI,
             reduction  responder when the score fell by at least `responder` (share of baseline), partial when by at
                        least `partial`, complete when by at least `complete`
             at_most    responder when the later score is at most `responder`, complete when at most `complete`
-          One response per patient (study + patient number); healthy volunteers and diseases without a rule get none.
+          One response per patient (study + patient number); healthy volunteers, diseases without a rule and
+          patients of an observational study (studies.toml: observational = true; a change of score there is the
+          natural course) get none. The patient's treatment comes from the metadata's `treatment` column: compare
+          responders within one treatment where the study has several.
 
 BASELINE  which features differ at baseline between responders (complete + responder) and non-responders:
           one value per patient (mean of that patient's baseline samples at the chosen site), Mann-Whitney U,
@@ -14,7 +17,8 @@ BASELINE  which features differ at baseline between responders (complete + respo
 CHANGE    which features change differently: per patient the later value minus the baseline value, responders vs
           non-responders, Mann-Whitney U and BH q.
 
-All of it is exploratory: small groups per treatment, no adjustment for treatment or study. The protocol's own analysis
+All of it is exploratory: small groups per treatment, no adjustment for treatment (other than choosing one) or
+study. The protocol's own analysis
 (mixed models for repeated measures) is for the statisticians; this shows where to look.
 """
 from __future__ import annotations
@@ -47,6 +51,13 @@ def _disease(md: pd.DataFrame) -> pd.Series:
     return md["group"].map(lambda g: SC.disease_of(g) if isinstance(g, str) else None)
 
 
+def _treatment(md: pd.DataFrame) -> pd.Series:
+    if "treatment" not in md:
+        return pd.Series("", index=md.index)
+    t = md["treatment"].astype(object)
+    return t.where(t.notna(), "").astype(str).str.strip()
+
+
 def _tp(md: pd.DataFrame) -> pd.Series:
     return md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str)
 
@@ -75,13 +86,15 @@ def classify(md: pd.DataFrame, at: str | None = None) -> pd.DataFrame:
     """One row per patient with a disease that has a response rule: disease, score name, baseline and later
     timepoint and score, change (share of baseline), response. `at`: the later visit (a dashboard timepoint); None =
     the patient's latest visit after baseline."""
-    cols = ["patient", "study", "disease", "score", "baseline_visit", "baseline", "later_visit", "later", "change",
-            "response", "rule"]
+    cols = ["patient", "study", "disease", "treatment", "score", "baseline_visit", "baseline", "later_visit", "later",
+            "change", "response", "rule"]
     if md.empty or "global_severity" not in md:
         return pd.DataFrame(columns=cols).set_index("patient")
     d = pd.DataFrame({"patient": md["patient"].astype(str), "study": md["study"].astype(str), "disease": _disease(md),
-                      "tp": _tp(md), "score": pd.to_numeric(md["global_severity"], errors="coerce")})
-    d = d[d["disease"].notna() & d["tp"].isin(ORDER) & d["tp"].ne("screening")]
+                      "tp": _tp(md), "score": pd.to_numeric(md["global_severity"], errors="coerce"),
+                      "treatment": _treatment(md)})
+    d = d[d["disease"].notna() & d["tp"].isin(ORDER) & d["tp"].ne("screening")
+          & ~d["study"].map(SC.observational).astype(bool)]
     rows = []
     for (patient, disease), g in d.groupby(["patient", "disease"]):
         rule = SC.response_rule(disease)
@@ -96,7 +109,9 @@ def classify(md: pd.DataFrame, at: str | None = None) -> pd.DataFrame:
         l_tp = (at if at in later else None) if at else (later[-1] if later else None)
         b = per_tp[b_tp]
         lv = per_tp[l_tp] if l_tp else np.nan
-        rows.append({"patient": patient, "study": g["study"].iloc[0], "disease": disease, "score": rule.get("score", ""),
+        treatment = "; ".join(dict.fromkeys(t for t in g["treatment"] if t))
+        rows.append({"patient": patient, "study": g["study"].iloc[0], "disease": disease, "treatment": treatment,
+                     "score": rule.get("score", ""),
                      "baseline_visit": b_tp, "baseline": b, "later_visit": l_tp or "", "later": lv,
                      "change": (b - lv) / b if l_tp and b and b > 0 else np.nan,
                      "response": judge(b, lv, rule), "rule": rule.get("name", "")})
@@ -104,15 +119,27 @@ def classify(md: pd.DataFrame, at: str | None = None) -> pd.DataFrame:
 
 
 def summary(table: pd.DataFrame) -> pd.DataFrame:
-    """Patients per disease and response level (and without a later visit)."""
+    """Patients per disease (and treatment, when the metadata has one) and response level (and without a later
+    visit)."""
     if table.empty:
         return pd.DataFrame()
-    t = table.assign(response=table["response"].fillna("no later visit"))
-    out = pd.crosstab(t["disease"], t["response"])
+    t = table.assign(response=table["response"].fillna("no later visit"),
+                     treatment=table["treatment"].replace("", "not recorded") if "treatment" in table else "not recorded")
+    by = ["disease", "treatment"] if t["treatment"].ne("not recorded").any() else ["disease"]
+    out = pd.crosstab([t[c] for c in by], t["response"])
     cols = [c for c in (*LEVELS, "no later visit") if c in out.columns]
     out = out[cols]
-    out["rule"] = t.groupby("disease")["rule"].first()
+    out["rule"] = t.groupby(by)["rule"].first()
     return out
+
+
+def observational_studies(md: pd.DataFrame) -> list:
+    """The observational studies of these samples whose patients have a disease with a response rule (no response
+    is computed for them)."""
+    if md.empty:
+        return []
+    d = pd.DataFrame({"study": md["study"].astype(str), "disease": _disease(md)}).dropna()
+    return sorted({s for s, dis in zip(d["study"], d["disease"]) if SC.observational(s) and SC.response_rule(dis)})
 
 
 def _per_patient(values: pd.DataFrame, md: pd.DataFrame, mask: pd.Series) -> pd.DataFrame:

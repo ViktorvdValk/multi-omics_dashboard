@@ -39,6 +39,11 @@ known; change them in `studies.toml`:
 The `global_severity` column must hold the disease's own score (EASI for AD, IHS4 for HS ...). HiSCR (HS) needs lesion
 counts per type and is not computed.
 
+The SKINERGY metadata will have a `treatment` column. It is a patient-level field (several values of one patient are
+joined, e.g. after a switch); the Response tab counts responders per disease and treatment and can compare responders
+and non-responders within one treatment, and the Subtypes tab tests clusters against treatment. A study without a
+study treatment is marked `observational = true` in `studies.toml` (2230): its patients get no response.
+
 ## Modalities and their draft loaders
 
 All in `omics_loaders.py` and `modalities/` (draft: a page appears only when the data is loaded). Formats assumed:
@@ -65,13 +70,13 @@ proliferation, mast cell: the mean z-score of the genes present (at least half o
 
 | Tab | Question | Method |
 |---|---|---|
-| Response | Which features differ between responders and non-responders, before treatment and in their change? | response per patient (above); Mann-Whitney U per feature, Benjamini-Hochberg q; partial responders left out of the comparison |
+| Response | Which features differ between responders and non-responders, before treatment and in their change? | response per patient (above), all treatments or one; Mann-Whitney U per feature, Benjamini-Hochberg q; partial responders left out of the comparison |
 | Cross-disease | What is shared between diseases, what is specific? | each disease vs healthy volunteers (lesional or chosen site, baseline): median difference, Mann-Whitney U, q; per feature: specific (one disease), shared (several, same direction), opposite |
-| Subtypes | Are there groups of patients with a similar profile? | k-means on principal components of the 25% most variable features; silhouette width; at least 3 patients per cluster; association with disease, severity and response |
+| Subtypes | Are there groups of patients with a similar profile? | k-means on principal components of the 25% most variable features; silhouette width; at least 3 patients per cluster; association with disease, severity, treatment and response |
 | Literature | Do published findings show in these data? | as before, with SKINERGY findings and `responders_vs_nonresponders` |
 
 All tabs use all samples of the dataset (not the sidebar selection) and are exploratory: many features, small groups,
-no correction for treatment, centre or other covariates. Confirmation needs models with those covariates (mixed
+no correction for centre or other covariates, and for treatment only by choosing one. Confirmation needs models with those covariates (mixed
 models for repeated visits, as the protocol plans) and another cohort for subtypes.
 
 **Integrated analysis**: the "Integration approach" presets select the views of the three approaches; the user can
@@ -89,4 +94,5 @@ effects listed in its header); `tests/test_skinergy.py` checks that the drafts f
 2. The study number and how visits and sites are coded in the metadata.
 3. The formats per platform: RNA-seq counts or normalised data, Olink panel and NPX version, the lipidomics and
    metabolomics export, how MALDI-MSI and IMC data are summarised per region, spatial transcriptomics deconvolution.
-4. Treatment per patient (a column in the metadata), to compare responders within one treatment.
+4. The name and values of the treatment column (now read as `treatment` and a few other spellings), and whether a
+   treatment can change between visits.

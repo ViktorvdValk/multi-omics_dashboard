@@ -1,8 +1,8 @@
 # 0004: Prepare for SKINERGY: draft loaders, response, cross-disease and subtype tabs, literature
 
-- **Status:** open
+- **Status:** in progress (hermes report written 2026-12-01; awaiting checker)
 - **Owner:** Claude (code, patches 0031–0032), hermes (apply, run the tests and the existing real data, report)
-- **Patch:** 0031–0032 (after 0025–0030)
+- **Patch:** 0031–0033 (after 0025–0030)
 
 ## Why
 
@@ -25,6 +25,8 @@ as two visits (`docs/study_design.md`).
 - Literature: `literature/skinergy.md`, 24 findings and 38 references; the Literature tab checks gene, protein, lipid
   and metabolite findings and responders vs non-responders.
 - Synthetic SKINERGY-like drive `make_demo_skinergy.py` (study 9001) and `tests/test_skinergy.py`.
+- (0033) Treatment: the metadata's `treatment` column is a patient field of every dataset; the Response tab works per
+  treatment; 2230 is observational (`studies.toml`), so its patients get no response.
 
 ## Done when
 
@@ -34,7 +36,9 @@ as two visits (`docs/study_design.md`).
       MALDI or spatial), the same datasets load with the same sample counts, and no new page appears.
 - [ ] The Response tab on the skin microbiome, ceramides and energy pages: number of patients per study, disease and
       response level (complete / responder / partial / non-responder) and the number without a response (no score
-      at baseline or later). Does the rule fit the score in the metadata (PASI for psoriasis, mSWAT for MF)?
+      at baseline or later). Does the rule fit the score in the metadata (PASI for psoriasis, mSWAT for MF)? Study
+      2230 must not appear (the tab says it is observational). Does any metadata file have a treatment column (name
+      only, no values)?
 - [ ] The Cross-disease and Subtypes tabs open without an error on every page (say which show "too few" messages).
 - [ ] The Literature tab: no error; the number of findings shown per page.
 
