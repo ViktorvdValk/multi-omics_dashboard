@@ -357,15 +357,34 @@ def _proportion_scale(values: pd.DataFrame, depth: pd.Series) -> float | None:
     return None
 
 
+def _fraction_scale(values: pd.DataFrame, depth: pd.Series) -> float | None:
+    """1 or 100 when the taxon rows hold fractions (mostly not whole numbers, none above the scale) while the root
+    row holds whole read counts well above it. Unlike _proportion_scale this needs no complete first level, so it
+    also works on the first rows of a file, where a tree listed depth-first shows only one or two phyla."""
+    taxa = values[(depth > 0).values].to_numpy(dtype=float)
+    root = values[(depth == 0).values].to_numpy(dtype=float)
+    pos = taxa[taxa > 0]
+    if pos.size < 3 or root.size == 0 or not np.allclose(root, np.round(root)):
+        return None
+    if np.mean(~np.isclose(pos, np.round(pos))) < 0.5:           # read counts are whole numbers
+        return None
+    for scale in (1.0, 100.0):
+        if pos.max() <= scale * (1 + 1e-6) and np.median(root[root > 0]) > 5 * scale:
+            return scale
+    return None
+
+
 def biotaviz_values(raw: pd.DataFrame) -> str:
-    """'read counts' or 'proportions' (taxon rows as proportions of each sample), '' if it cannot be told."""
+    """'read counts' or 'proportions' (taxon rows as proportions of each sample), '' if it cannot be told. `raw` may
+    be the first rows of the file only (the drive list): then the first level can be incomplete, and fractions in
+    the taxon rows next to whole reads in the root tell the proportions export apart."""
     try:
         values, depth, _, _, _ = _biotaviz_parts(raw)
     except Exception:
         return ""
     if values.empty or not (depth == 0).any():
         return ""
-    return "proportions" if _proportion_scale(values, depth) else "read counts"
+    return "proportions" if (_proportion_scale(values, depth) or _fraction_scale(values, depth)) else "read counts"
 
 
 def read_biotaviz(raw: pd.DataFrame, rank: str, label: str = "") -> tuple[pd.DataFrame, list[str]]:

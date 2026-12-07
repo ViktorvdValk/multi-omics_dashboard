@@ -26,4 +26,6 @@ does the work (Claude, hermes, maintainer).
 - A report may go outside myDRE, so it holds no patient, subject or sample ids, no measured values and no
   dates of visits: only counts per study / modality / timepoint, labels, column names and problems described in
   words. Loading notes and error messages contain example ids: summarise them instead of copying them.
+- Loading notes on Data setup: "To check after loading" holds only the notes that need a look; a report that asks
+  for loading notes means all of them ("All loading notes", closed by default).
 - Decisions a task makes go into `docs/decisions.md`; new facts about the studies into `docs/study_design.md`.

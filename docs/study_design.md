@@ -51,7 +51,7 @@ labels (from `timepoint_map.csv` and the `timepoints` of each study in `studies.
 | 1806 | energy metabolism | `0` baseline, `28` mid, `111` follow-up, `112` follow-up2, `nvt` healthy control (single sample) |
 | 1806 | other codes | `-14` screening |
 | 1947 | skin microbiome | `visit1` baseline, `visit2` mid, `visit2.1` mid2, `visit99` follow-up |
-| 1947 | gut microbiome | `d1` baseline, `d83` follow-up |
+| 1947 | gut microbiome | `d1` mid, `d83` follow-up (the gut samples are taken at the mid and follow-up visits, not at baseline; maintainer, 2 December 2026) |
 | 1947 | other codes | `2` baseline, `61` mid, `62` mid2, `99` follow-up |
 | 2230 | skin microbiome | `visit1` baseline, `visit2` follow-up |
 | 2230 | other codes | `1` baseline, `2` follow-up |
@@ -66,11 +66,18 @@ patients have a sample at both `111` and `112`, and in the 1947 ceramide file pa
 - **Stage / severity group:** MF stage from the metadata `stage` column (a group label written there, e.g. `MF` in
   an older 1947 file, is not a stage: left empty, so the stage comes from the other file); psoriasis mild / moderate / severe from PASI
   (cut-offs 10 and 20). Healthy controls: `healthy`, severity 0.
+- **A stage can change over the visits, but never get lower** (IA to IB is possible, IB to IA never; maintainer).
+  Every sample has the stage of its own visit; a visit without a stage has that of the last earlier visit with one
+  (before the first staged visit: the first stage). A visit with a lower stage than an earlier visit keeps the
+  earlier one and is listed in the loading notes, to be checked in the metadata. The order is `stage_order` in
+  `studies.toml` (IA < IB < IIA < IIB < III(A/B) < IVA(1/2) < IVB; subtypes like FMF are not ordered).
 - **Scores:** psoriasis global = PASI, local = lesional severity (the local version of the PASI score); MF global =
   mSWAT, local = CAILS.
 - **Global severity** (`global_severity`): one value per patient per timepoint, shared by every site and lesion at
   that timepoint and never carried to another timepoint. Non-lesional sites sometimes erroneously have global_severity = 0.
-  Then global_severity of the lesional match at the same timepoint has to be used.
+  Then global_severity of the lesional match at the same timepoint has to be used: whenever a non-lesional row (any
+  site that is not lesional: non-lesional or nostril skin, blister, plasma, gut) has 0 and the lesional rows of that
+  visit have a non-zero value, the 0 is wrong and ignored (maintainer), so that visit's value is used.
 - **Local severity** (`local_severity`): per lesion, lesional samples only. In 2230 a patient can have a more and a
   less severe lesion; where one lesion per patient is needed, the most severe is used, with an option to show both.
 - Colours: severity from blue (lowest) to red (highest) with a colour bar; green only for healthy.
@@ -84,6 +91,11 @@ patients have a sample at both `111` and `112`, and in the 1947 ceramide file pa
 - **A person in 2230 and 1947** has a number in each, written as `1393_<2230 number>_1394_<1947 number>` (made-up
   example: `1393_901_1394_902`). Each study uses its own number; the two study patients are linked as one person,
   and tests that pool studies move that person's samples together.
+- **Such a person took part in 2230 and 1947 on different occasions** (maintainer, 2 December 2026): every sample,
+  visit and score belongs to one study and is never combined with the other study's. A metadata row's study is
+  the CHDR folder of its metadata file. The global and local severities that disagreed within a visit (task 0003)
+  came from rows of one study's occasions in the other study's metadata file; the maintainer is correcting those
+  files.
 - **Sample ids:** sequencing ids `DS##NBD##` (Biotaviz sample columns, NGID `sequencing_id`); NGID sample
   identifiers are `<prefix>_<DS id>` or a hex swab barcode; energy metabolism: `LCAB_ID`.
 - **Energy `Subj_ID`** is `<number>_<letters>` and is matched on the number.

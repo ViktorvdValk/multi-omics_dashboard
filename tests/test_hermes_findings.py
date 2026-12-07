@@ -124,3 +124,38 @@ def test_a_group_label_in_the_stage_column_is_not_a_stage(tmp_path):
     assert any("not a stage" in n for n in notes)
     assert D.not_a_stage("MF", "MF") and D.not_a_stage("ctcl") and not D.not_a_stage("FMF", "MF")
     assert not D.not_a_stage("IB", "MF") and not D.not_a_stage("")
+
+
+def _deep_tree(as_proportions=False, n_phyla=4, per_phylum=30) -> pd.DataFrame:
+    """A tree listed depth-first, as Biotaviz writes it (no kingdom row): every phylum is followed by its genera, so
+    the first 40 rows hold only one or two phyla, whose proportions sum to far less than 1."""
+    rng = np.random.default_rng(5)
+    samples = ["S1", "S2", "S3"]
+    genus = rng.integers(5, 400, (n_phyla * per_phylum, len(samples)))
+    reads = genus.sum(axis=0) + 30
+    rows = [["#Class ID", "Class name"] + samples, ["1.", "no - Root"] + list(reads)]
+    for p in range(n_phyla):
+        block = genus[p * per_phylum:(p + 1) * per_phylum]
+        rows.append([f"1.{p + 1}.", f"phylum - P{p}"] + list(block.sum(axis=0)))
+        rows += [[f"1.{p + 1}.{g + 1}.", f"genus - G{p}_{g}"] + list(block[g]) for g in range(per_phylum)]
+    raw = pd.DataFrame(rows).astype(object)
+    if as_proportions:
+        for r in range(2, len(rows)):
+            raw.iloc[r, 2:] = [round(float(v) / reads[j], 6) for j, v in enumerate(rows[r][2:])]
+    return raw.astype(str)
+
+
+def test_the_drive_list_tells_the_exports_apart_from_the_first_rows():
+    """Report 0003: from the first 40 rows a proportions export was listed as 'read counts'."""
+    props, counts = _deep_tree(as_proportions=True), _deep_tree()
+    assert L.biotaviz_values(props) == "proportions" and L.biotaviz_values(counts) == "read counts"
+    assert L.biotaviz_values(props.head(40)) == "proportions"
+    assert L.biotaviz_values(counts.head(40)) == "read counts"
+    assert R.recognise(props.head(40))[1] == "Biotaviz tree (proportions)"
+    pct = props.copy()
+    for r in range(2, len(pct)):
+        pct.iloc[r, 2:] = [str(round(float(v) * 100, 4)) for v in pct.iloc[r, 2:]]
+    assert L.biotaviz_values(pct.head(40)) == "proportions"
+    a, _ = L.read_biotaviz(counts, "genus")
+    b, _ = L.read_biotaviz(props, "genus")
+    assert np.allclose(a.sort_index(axis=1), b.sort_index(axis=1), atol=1e-4)

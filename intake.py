@@ -135,7 +135,7 @@ def _metadata_sheet(path) -> str | None:
 def card_for(items, studies) -> tuple[dict, int]:
     """A draft card for the files of one study + modality folder, with the metadata file(s) that hold their sample
     ids (discovery.match_metadata). Returns (card, number of metadata files)."""
-    used, _, _ = D.match_metadata(items, studies, _ids, D.cell_values)
+    used, _, _ = D.match_metadata(items, studies, _ids, D.cell_values, whole_study=False)
     files = [(it["path"], it["sheet"], "data") for it in items]
     files += [(p, _metadata_sheet(p), "metadata") for p, _ in used]
     return cards.draft(files), len(used)

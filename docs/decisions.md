@@ -4,6 +4,43 @@ Choices made on purpose, newest first, each with the reason. Agents: do not undo
 seems to need that, stop and ask the maintainer. To change a decision, add a new entry that replaces it, and say
 so in the old one.
 
+## 2026-12-02: the combined metadata of a study
+
+- **One metadata file per data file (the newest version), for every data file of the loaded studies, combined
+  per study** (maintainer). Replaces "one metadata file per loaded data file" (2026-11-30). *Why:* the metadata is
+  the combination of all files; one modality's file need not hold everything (stage, skin type, scores), as long
+  as the combination does. Loading only the energy files of 1806 used only the blister and plasma metadata, so
+  what the skin metadata holds was missing. Only the newest version of a file is a candidate, so an older copy
+  never disagrees with the newer one.
+- **A sample matched on patient, site and timepoint is matched**; only samples that cannot be matched (or used)
+  are shown in "To check after loading" (maintainer). The note on how many of a data file's sample ids its own
+  metadata file holds is gone: the loaders report the samples that cannot be matched to the combination.
+- **Visit codes only in the metadata of a modality that is not loaded are proposed per metadata file.** *Why:* one
+  proposal over the codes of several files put two visits on one timepoint, which made a visit's global severity
+  disagree.
+- **A stage that differs between visits is no discrepancy** any more (it may rise; checked per visit, 2026-12-01).
+  **A patient id linked across files is a match, not a discrepancy:** the discrepancy list shows only values that
+  disagree.
+
+## 2026-12-02: show only the loading notes worth a look
+
+- **Data setup and the modality pages show only notes that need a look**; routine notes (rows read, samples
+  matched, design rules applied, "35 of 35 linked") are under "All loading notes" (closed). *Why:* the maintainer
+  asked for less noise; on the demo drive 38 of 39 notes were routine, so the one problem was easy to miss.
+  `loading_notes.py` lists the routine notes by pattern; anything else (a new or changed message) is shown, so
+  nothing is hidden by accident. A count like "30 of 35 linked" stays visible.
+- The ignored 0 global severity (the maintainer's rule) counts as routine: it is known and handled.
+
+## 2026-12-01: stage per visit, and a 0 global severity next to a lesional score
+
+- **A stage is per visit, and never falls** (maintainer: IA to IB is possible, IB to IA never). A lower stage after
+  a higher one keeps the higher one and is listed in the notes. *Why:* a stage was one per patient (the first in
+  the file), which hid progression; a fall can only be an error in the metadata, and the earlier stage is the one
+  the patient reached.
+- **A global severity of 0 on a non-lesional row is ignored when the lesional rows of that visit have a score**
+  (all non-lesional rows: skin, nostril, blister, plasma, gut). *Why:* the global severity is one score per visit;
+  the 0 made the visit's rows disagree, so samples matched only to the visit got no score.
+
 ## 2026-12-01: preparing for SKINERGY (docs/skinergy.md)
 
 - **Loaders for SKINERGY's modalities are drafts** (`omics_loaders.py`, `modalities/` with `draft=True`): written

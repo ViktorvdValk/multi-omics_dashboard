@@ -18,8 +18,8 @@ each); the first that recognises a sheet wins:
     ceramides   a long table with a ceramide column, or a wide one with ceramide names as columns
 Nothing is loaded until you press Load (one file, or Load all).
 
-Every data file has ONE metadata file (match_metadata picks it). The metadata files of the loaded data files are
-combined (combine_metadata), in memory only: rows are matched on study + sample_id (rows without sample_id on
+Every data file has ONE metadata file, the newest version (match_metadata picks it). The metadata files of all data
+files of the loaded studies (also of modalities that are not loaded) are combined (combine_metadata), in memory only: rows are matched on study + sample_id (rows without sample_id on
 study + subject + site + lesion status + timepoint), a value missing in one file is taken from another, and where
 files disagree the study's own file (the one in that study's CHDR folder) wins. Every disagreement is listed.
 No other file is looked for or read.
@@ -381,22 +381,46 @@ def cell_values(path: str) -> frozenset:
     return frozenset(v for v in vals if v)
 
 
+_VERSION = re.compile(r"(?:^|[_\-\s.])v(\d+)(?=$|[_\-\s.])", re.IGNORECASE)
+
+
+def _version(name: str) -> int:
+    """The version of a file name (`..._V2.xlsx` -> 2); 0 without one."""
+    found = _VERSION.findall(Path(str(name)).stem)
+    return max(int(x) for x in found) if found else 0
+
+
+def _base_name(name: str) -> str:
+    """The file name without extension and version token, lower case: the versions of one file share it."""
+    return _VERSION.sub("", Path(str(name)).stem).lower().strip("_- .")
+
+
+def newest_versions(paths) -> list:
+    """Of the metadata files that differ only by version (same folder, same name otherwise), the newest; files
+    without a version count as the oldest."""
+    best = {}
+    for p in paths:
+        key = (str(Path(p).parent), _base_name(Path(p).name))
+        if key not in best or _version(Path(p).name) > _version(Path(best[key]).name):
+            best[key] = p
+    keep = set(best.values())
+    return [p for p in paths if p in keep]
+
+
 def _name_features(name: str) -> dict:
     """Name tokens used to match a data file to its metadata file by name: study number, location
-    (skin / gut / blister / plasma ..., modalities.location), version (v1 / v2 — data V2 must pair with metadata V2), and the
-    full token set (author, date — the other v1/v2 discriminators)."""
-    low = str(name).lower()
+    (skin / gut / blister / plasma ..., modalities.location) and the other tokens (author, date ...). The version is
+    not compared: only the newest version of a metadata file is a candidate (newest_versions)."""
+    low = Path(str(name)).stem.lower()
     study = ""
     for n in SC.studies():
         if re.search(r"(?<!\d)" + n + r"(?!\d)", low):
             study = n
             break
     loc = R.location(low)                                 # from the modalities' location words
-    mv = re.findall(r"v(\d+)", low)
-    version = max(int(x) for x in mv) if mv else None
-    toks = {t for t in re.findall(r"[a-z0-9]{2,}", low)
+    toks = {t for t in re.findall(r"[a-z0-9]{2,}", _VERSION.sub(" ", low))
             if t not in {"xlsx", "xls", "xlsm", "rel", "abs"}}
-    return {"study": study, "loc": loc, "version": version, "toks": toks}
+    return {"study": study, "loc": loc, "toks": toks}
 
 
 def _name_score(data_name: str, meta_name: str) -> float:
@@ -407,26 +431,31 @@ def _name_score(data_name: str, meta_name: str) -> float:
         score += 3.0
     if d["loc"] and d["loc"] == m["loc"]:
         score += 4.0
-    # version: a data file labelled V2 must pair with the metadata V2 (and V1 with V1)
-    if d["version"] is not None and m["version"] is not None:
-        score += 2.5 if d["version"] == m["version"] else -2.5
     score += len(d["toks"] & m["toks"]) * 1.0
     return score
 
 
-def match_metadata(chosen: list, studies: list, ids_of, values_of) -> tuple[list, pd.DataFrame, list]:
-    """The metadata files to combine for the loaded data files `chosen`: for EACH loaded data file, the ONE
-    metadata file that belongs to it. A file that holds sample ids of the data file (ids_of / values_of) wins over
-    one that holds none; among those the most similar name wins (study number, skin / gut / blister / plasma,
-    version V1 / V2, other words of the name), and on a tie the file of the data file's own study folder.
-    So only the metadata table that actually describes a dataset is used, not every table in the study folder.
-    Returns ([(path, folder study)], table data file -> metadata files, notes)."""
-    all_meta = [(str(p), s.study) for s in studies for p in s.metadata]
+def match_metadata(chosen: list, studies: list, ids_of, values_of,
+                   whole_study: bool = True) -> tuple[list, pd.DataFrame, list]:
+    """The metadata files to combine for the loaded data files `chosen`. Every data file of the studies loaded (also
+    the files of other modalities that are not loaded) has ONE metadata file: of the newest version of each file,
+    one that holds sample ids of the data file (ids_of / values_of) wins over one that holds none; among those the
+    most similar name wins (study number, skin / gut / blister / plasma, other words of the name), and on a tie the
+    file of the data file's own study folder. Those files of a study are combined, so that what one modality's
+    metadata lacks (a stage, a skin type) comes from another's, matched on patient, site and timepoint.
+    whole_study=False: the metadata files of `chosen` only (intake: the files of one new dataset).
+    Returns ([(path, folder study)], table data file -> metadata file, notes)."""
+    loaded_ids = {it.get("id") for it in chosen}
+    loaded_studies = {it["study"] for it in chosen} if whole_study else set()
+    same_study = [it for s in studies if s.study in loaded_studies for it in s.items
+                  if it.get("id") not in loaded_ids and it.get("modality") != R.UNKNOWN]
+    meta_paths = newest_versions([str(p) for s in studies for p in s.metadata])
+    folder_study = {str(p): s.study for s in studies for p in s.metadata}
+    all_meta = [(p, folder_study[p]) for p in meta_paths]
     used, rows, notes = {}, [], []
-    for it in chosen:
+    for it in list(chosen) + same_study:
+        loaded = it.get("id") in loaded_ids
         dname = it.get("file", "")
-        # candidates that share the dataset's study number (or, if none, any) and, if the dataset names a
-        # location, that location too; then pick the most similar name.
         scored = []
         for p, st in all_meta:
             s = _name_score(dname, Path(p).name)
@@ -434,20 +463,17 @@ def match_metadata(chosen: list, studies: list, ids_of, values_of) -> tuple[list
             scored.append((s + (1.0 if own else 0.0), own, p, st))
         ids = ids_of(it)
         # a metadata file that holds none of the file's sample ids never wins over one that holds some of them;
-        # among the files that do (or when the ids are unknown) the most similar name wins, as before
+        # among the files that do (or when the ids are unknown) the most similar name wins
         holds = {p: bool(ids & values_of(p)) for _, _, p, _ in scored} if ids else {}
         scored.sort(key=lambda x: (-int(holds.get(x[2], False)), -x[0], -int(x[1])))
         best = scored[0] if scored else (0.0, False, None, None)
         if best[2] is None:
-            notes.append(f"[metadata] {dname}: no metadata file found for it")
+            if loaded:
+                notes.append(f"[metadata] {dname}: no metadata file found for it")
         else:
             used.setdefault(best[2], best[3])
-            n_hit = len(ids & values_of(best[2])) if ids else 0
-            if ids and n_hit < len(ids):
-                notes.append(f"[metadata] {dname}: metadata file {Path(best[2]).name} holds "
-                             f"{n_hit} of its {len(ids)} sample ids ({len(ids) - n_hit} have no metadata row)")
-        rows.append({"study": it["study"], "data file": dname,
-                     "metadata files": Path(best[2]).name if best[2] else "none",
+        rows.append({"study": it["study"], "data file": dname, "loaded": "yes" if loaded else "",
+                     "metadata file": Path(best[2]).name if best[2] else "none",
                      "sample ids found": f"{len([1 for i in ids if i in values_of(best[2])])} of {len(ids)}"
                      if (ids and best[2]) else ("-" if not ids else "0 of " + str(len(ids)))})
     return list(used.items()), pd.DataFrame(rows), notes
@@ -589,9 +615,10 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
     flags += _patient_level_flags(combined)          # keep the between-file and patient-id flags gathered above
     disc = pd.DataFrame(flags, columns=["kind", "study", "item", "field", "used", "values", "files", "rule"])
     n_multi = int((allrows.groupby("_key")["_file"].nunique() > 1).sum())
+    n_disc = int(disc["kind"].ne(LINK).sum())                # a patient id linked across files is a match
     notes.append(f"[metadata] combined {len(allrows)} rows of {len(frames)} file(s) into {len(combined)} samples"
                  + (f"; {n_multi} sample(s) are in more than one file" if n_multi else "")
-                 + (f"; {len(disc)} discrepancies (see the list on Data setup)" if len(disc) else "; no discrepancies"))
+                 + (f"; {n_disc} discrepancies (see the list on Data setup)" if n_disc else "; no discrepancies"))
     # A group of a disease the study does not have (studies.toml: diseases; e.g. MF on a 1806 row) is an
     # artifact: it becomes the patient's actual group (a row of the patient with an allowed group), else the study's
     # first disease.
@@ -647,7 +674,7 @@ def _unify_subjects(allrows: pd.DataFrame, notes: list) -> list:
         change = subj.isin(list(linked))
         for other, target in linked.items():
             files = ", ".join(sorted(set(g.loc[subj.eq(other), "_file"])))
-            flags.append({"kind": "patient id", "study": study, "item": target, "field": "subject", "used": target,
+            flags.append({"kind": LINK, "study": study, "item": target, "field": "subject", "used": target,
                           "values": f"{other} ({files}); {target}", "files": files,
                           "rule": "the same patient number: the spelling of the clinical metadata is used"})
         allrows.loc[change[change].index, "subject"] = subj[change].map(linked)
@@ -657,14 +684,18 @@ def _unify_subjects(allrows: pd.DataFrame, notes: list) -> list:
     return flags
 
 
+LINK = "patient id"                                     # discrepancy kind of a patient id linked across files
+
+
 def _patient_level_flags(m: pd.DataFrame) -> list:
-    """Values that should be one per patient (group, stage) but differ between rows of the combined
+    """Values that should be one per patient (group) but differ between rows of the combined
     metadata. global_severity is NOT flagged: it legitimately varies per visit and per lesion, so a
     patient having different scores across visits is not a discrepancy."""
     out = []
+    # a stage may change over the visits (it can rise, never fall): checked per visit after the timepoint mapping
+    # (datasets._visit_stages), not here
     for field_, keys, rule in (
-            ("group", ["study", "subject"], "one group per patient: skin rows first, 'healthy' wins"),
-            ("stage", ["study", "subject"], "one stage per patient: the first in the file is used")):
+            ("group", ["study", "subject"], "one group per patient: skin rows first, 'healthy' wins"),):
         sub = m[m[field_].ne("") & m["subject"].ne("")]
         for k, g in sub.groupby(keys):
             distinct = []

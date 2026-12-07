@@ -7,6 +7,7 @@ import streamlit as st
 
 import analysis as A
 import datasets as DS
+import loading_notes as LN
 import skin_engine as E
 import skin_plots as P
 from views import _cohort as CO
@@ -77,7 +78,7 @@ def render(ds, key, extra_tab=None, prepare=None):
             st.caption(f"Share of samples with a value above zero, per {ds.feature_label} and site "
                        f"(only those below 100% are listed):")
             C.table(measured[(measured < 1).any(axis=1)].rename_axis(ds.feature_label).reset_index())
-        for note in ds.notes:
+        for note in LN.split(ds.notes)[0]:          # only notes worth a look (loading_notes.py)
             st.caption(note)
     if extra_tab:
         with tabs[extra_tab[0]]:

@@ -493,8 +493,10 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
     treatment = by_patient["treatment"].agg(lambda g: "; ".join(dict.fromkeys(v for v in g if v)))
     several = stages[stages.map(len) > 1]
     if len(several):
-        notes.append(f"[metadata] {len(several)} patient(s) have more than one stage (e.g. {several.index[0]}: "
-                     f"{several.iloc[0]}); the first one in the file is used")
+        notes.append(f"[metadata] {len(several)} patient(s) have more than one stage: every sample gets the stage "
+                     f"of its own visit (a stage can rise, never fall; see the notes on stages per visit)")
+    # patient level (overview, samples without a timepoint): the first stage in the file; per visit in
+    # apply_sample_metadata
     severity = by_patient["stage"].agg(lambda g: next((v for v in g if v), np.nan)).astype(object)
     global_score = to_number(get("global_severity"))
     is_psoriasis = group.astype(str).str.lower().eq("psoriasis")
@@ -516,7 +518,11 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
     rows = pd.DataFrame({"sample_id": sample, "study": study, "patient": patient, "site": site.astype(str),
                          "compartment": compartment, "raw_timepoint": raw_tp, "lesion_rank": lesion_rank,
                          "local_severity": local, "global_severity": global_score, "skin_type": skin_type,
-                         "body_site": body_site}).reset_index(drop=True)
+                         "body_site": body_site,
+                         "stage": _text(get("stage")).str.lower().replace({"none": "", "unknown": "", "nan": ""}),
+                         # the metadata file a row comes from (combined metadata: the first of its files)
+                         "metadata_file": _text(get("_files")).str.split(",").str[0].str.strip(),
+                         }).reset_index(drop=True)
     rows["group"] = rows["patient"].map(patients["group"])
     dup = rows["sample_id"].ne("") & rows.duplicated(["study", "sample_id"], keep=False)
     if dup.any():
@@ -602,15 +608,98 @@ def apply_patient_metadata(datasets: dict, ref: MetadataReference | None) -> lis
 
 
 def _ref_timepoints(ref: MetadataReference, tab: pd.DataFrame) -> pd.Series:
-    """Canonical timepoint of every metadata row: the mapping of the microbiome datasets (same file) for that
-    study and label, else the 'Metadata file' rows of the timepoint table."""
-    lookup = {}
+    """Canonical timepoint of every metadata row: the mapping of the microbiome dataset of the row's own site (a gut
+    row: Gut microbiome; a skin row: Skin microbiome) for that study and label, else of either microbiome dataset,
+    else the 'Metadata file' rows of the timepoint table. A label that both microbiome files use can mean a
+    different visit in each (e.g. `d1` the baseline of the skin and the mid visit of the gut): a row follows the
+    file of its own site."""
+    lookup, own = {}, {}
     for r in tab.to_dict("records"):
+        key = (str(r["study"]), str(r["label in file"]))
+        if r["dataset"] in MICROBIOME_LABELS:
+            own[(r["dataset"],) + key] = r["timepoint"]
         if r["dataset"] in MICROBIOME_LABELS + (METADATA_LABEL,):
-            lookup.setdefault((str(r["study"]), str(r["label in file"])), r["timepoint"])
+            lookup.setdefault(key, r["timepoint"])
     raw = ref.rows["raw_timepoint"].astype(object).where(ref.rows["raw_timepoint"].notna(), NO_LABEL).astype(str)
-    return pd.Series([lookup.get((s, l)) or _override_timepoint(s, l) or "baseline"
-                      for s, l in zip(ref.rows["study"], raw)], index=ref.rows.index)
+    site = ref.rows["site"].astype(str) if "site" in ref.rows else pd.Series("", index=ref.rows.index)
+    dataset = site.map(lambda s: "Gut microbiome" if s == "gut" else "Skin microbiome" if s in SKIN_SITES else "")
+    return pd.Series([own.get((d, s, l)) or lookup.get((s, l)) or _override_timepoint(s, l) or "baseline"
+                      for d, s, l in zip(dataset, ref.rows["study"].astype(str), raw)], index=ref.rows.index)
+
+
+LESIONAL_ROWS = ("lesional", "blister-lesional")
+
+
+def _ignore_zero_global(rows: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """A global severity is one score per visit. A 0 on a patient's non-lesional row (non-lesional or nostril skin,
+    blister, plasma, gut ...) while the lesional rows of that visit have a score is not a score: it is ignored, so
+    the row takes the visit's score. Returns (rows, note)."""
+    v = pd.to_numeric(rows["global_severity"], errors="coerce")
+    keys = [rows["study"].astype(str), rows["patient"].astype(str),
+            rows["timepoint"].astype(object).where(rows["timepoint"].notna(), "").astype(str)]
+    lesional = rows["site"].astype(str).isin(LESIONAL_ROWS)
+    les_max = v.where(lesional).groupby(keys, dropna=False).transform("max")
+    bad = ~lesional & v.eq(0) & les_max.gt(0) & ~rows["group"].astype(str).eq(E.HEALTHY)
+    if not bad.any():
+        return rows, None
+    rows = rows.copy()
+    rows.loc[bad, "global_severity"] = np.nan
+    n_visits = len(set(zip(*(k[bad] for k in keys))))
+    return rows, (f"[metadata] {int(bad.sum())} non-lesional row(s) of {n_visits} visit(s) have global severity 0 "
+                  f"while the lesional rows of the same visit have a score: the 0 is ignored (a global severity is "
+                  f"one score per visit), so those samples get the visit's score")
+
+
+def _visit_stages(rows: pd.DataFrame) -> tuple[dict, list]:
+    """The stage of every visit from the metadata rows (study, patient, canonical timepoint). A stage can rise over
+    the visits but never fall (studies.toml stage_order): a visit with a lower stage than an earlier visit keeps the
+    earlier, higher one. Several stages at one visit: the highest. Labels without an order (FMF ...) are kept as
+    written and not compared. Returns ({(study, patient): [(order, timepoint, stage)]}, notes)."""
+    if "stage" not in rows:
+        return {}, []
+    ranks = SC.stage_ranks()
+    order = {t: i for i, t in enumerate(E.TIMEPOINT_ORDER)}
+    r = rows[rows["stage"].astype(str).ne("") & rows["timepoint"].isin(list(order))]
+    out, lowered, rising, several = {}, [], set(), 0
+    for (study, patient), g in r.groupby(["study", "patient"]):
+        seq, best = [], None                                     # best: (level, label) so far
+        for tp in sorted(g["timepoint"].unique(), key=order.get):
+            labels = list(dict.fromkeys(g.loc[g["timepoint"].eq(tp), "stage"].astype(str)))
+            several += len(labels) > 1
+            ranked = [x for x in labels if x in ranks]
+            stage = max(ranked, key=ranks.get) if ranked else labels[0]
+            if stage in ranks and best is not None:
+                if ranks[stage] < best[0]:
+                    lowered.append((patient, tp, stage, best[1]))
+                    stage = best[1]
+                elif ranks[stage] > best[0]:
+                    rising.add(patient)
+            if stage in ranks and (best is None or ranks[stage] > best[0]):
+                best = (ranks[stage], stage)
+            seq.append((order[tp], tp, stage))
+        out[(study, patient)] = seq
+    notes = []
+    if rising:
+        notes.append(f"[metadata] stages per visit: {len(rising)} patient(s) reach a higher stage at a later visit; "
+                     f"every sample has the stage of its visit (or of the last earlier visit with a stage)")
+    if several:
+        notes.append(f"[metadata] {several} visit(s) have more than one stage in the metadata rows: the highest is used")
+    if lowered:
+        p, tp, rec, used = lowered[0]
+        notes.append(f"[metadata] {len(lowered)} visit(s) of {len({x[0] for x in lowered})} patient(s) have a LOWER "
+                     f"stage than an earlier visit (e.g. {p} at {tp}: {rec.upper()} after {used.upper()}). A stage "
+                     f"never falls, so the earlier stage is used; check these visits in the metadata file")
+    return out, notes
+
+
+def _stage_at(seq: list, tp) -> str | None:
+    """The stage of a visit: its own, else the last earlier visit's; before the first staged visit the first stage
+    (as the patient's stage)."""
+    order = {t: i for i, t in enumerate(E.TIMEPOINT_ORDER)}
+    if not seq or tp not in order:
+        return None
+    earlier = [s for o, _, s in seq if o <= order[tp]]
+    return earlier[-1] if earlier else seq[0][2]
 
 
 def _visit_global_severity(rows: pd.DataFrame) -> tuple[pd.Series, str | None]:
@@ -660,6 +749,11 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
     # global severity = the score of ONE visit (study + patient + timepoint). A sample matched to a metadata row
     # keeps that row's own value; otherwise it takes the visit's value, but only when all rows of the visit agree.
     # Nothing is taken from another timepoint, and nothing is averaged or maximised.
+    rows, zero_note = _ignore_zero_global(rows)
+    if zero_note:
+        notes.append(zero_note)
+    stages, stage_notes = _visit_stages(rows)
+    notes += stage_notes
     visit, conflict_note = _visit_global_severity(rows)
     all_visits = set(zip(rows["study"], rows["patient"], rows["timepoint"]))
     if conflict_note:
@@ -777,6 +871,11 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                                  zip(md["study"].astype(str), md["patient"].astype(str), tp)], index=md.index)
                 gl = gl.mask(g0 & take.notna(), take)
         md["global_severity"] = gl.mask(md["group"].eq(E.HEALTHY), 0.0).values
+        if stages:                                         # stage per visit (a stage never falls)
+            at = pd.Series([_stage_at(stages.get((s, p)), t) for s, p, t in
+                            zip(md["study"].astype(str), md["patient"].astype(str), tp)], index=md.index, dtype=object)
+            use = at.notna() & ~md["group"].eq(E.HEALTHY)
+            md["severity"] = md["severity"].astype(object).mask(use, at)
         md["lesion_rank"] = own_rank.values
         md["lesion_rank"] = rank_lesions(md)
         ds.metadata_match = out
@@ -974,6 +1073,25 @@ def _guess(labels) -> dict:
     return out
 
 
+def _guess_per_file(study: str, labels, by_file: dict) -> dict:
+    """label -> timepoint for labels found only in the metadata: proposed on the labels of each metadata file on
+    their own (with the study's overrides when they cover that file's labels); a label in several files takes the
+    proposal of the file with most rows of it."""
+    files = {}
+    for label in labels:
+        for f in by_file.get((study, label), {}):
+            files.setdefault(f, set()).add(label)
+    proposal = {}
+    for f, own in files.items():
+        g = _guess(sorted(own))
+        real = [l for l in own if l != NO_LABEL and l.strip().lower() not in NOT_APPLICABLE]
+        if real and all(_override_timepoint(study, l) for l in real):
+            g = {**g, **{l: _override_timepoint(study, l) for l in real}}
+        for label, tp in g.items():
+            proposal.setdefault(label, []).append((by_file[(study, label)][f], tp))
+    return {label: max(options)[1] for label, options in proposal.items()}
+
+
 def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: MetadataReference | None = None,
                   one_metadata_file: bool = True) -> pd.DataFrame:
     """Proposed mapping (dataset, study, raw label) -> canonical timepoint, one row per label in use.
@@ -992,12 +1110,16 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
         raw = ds.raw_timepoint.astype(object).where(ds.raw_timepoint.notna(), NO_LABEL)
         for (study, label), k in ds.md.groupby(["study", raw.values]).size().items():
             counts[(n, study, str(label))] = int(k)
+    by_file = {}                                  # (study, label) -> {metadata file: rows}: metadata-only labels
     if ref is not None:
         labels_of["_metadata"] = ref.label
         raw = ref.rows["raw_timepoint"].astype(object).where(ref.rows["raw_timepoint"].notna(), NO_LABEL)
-        for (study, label), k in ref.rows.groupby(["study", raw.values]).size().items():
+        src = (ref.rows["metadata_file"] if "metadata_file" in ref.rows else pd.Series("", index=ref.rows.index))
+        for (study, f, label), k in ref.rows.groupby(["study", src.astype(str).values, raw.values]).size().items():
             if not any((n, study, str(label)) in counts for n in same_metadata):
-                counts[("_metadata", study, str(label))] = int(k)
+                key = ("_metadata", study, str(label))
+                counts[key] = counts.get(key, 0) + int(k)
+                by_file.setdefault((study, str(label)), {})[f] = int(k)
     same_file = same_metadata + ("_metadata",) if one_metadata_file else ()
     rows = []
     for study in sorted({k[1] for k in counts}):
@@ -1007,6 +1129,9 @@ def timepoint_map(datasets: dict, saved: pd.DataFrame | None = None, ref: Metada
         for n, labels in sorted(sets.items(), key=lambda kv: kv[0] == "_metadata"):    # the metadata last
             guess = shared if n in same_file else _guess(sorted(labels))
             if n == "_metadata" and not one_metadata_file:
+                # the labels of the metadata of modalities that are not loaded: proposed per metadata file, as
+                # that file's data file would be (its codes are not mixed with another file's)
+                guess = {**guess, **_guess_per_file(study, labels, by_file)}
                 guess = {**guess, **{l: proposed[l] for l in labels if l in proposed}}
             # TIMEPOINT_OVERRIDES are written per study, not per file. Use them only for a file whose labels they
             # cover completely: a file with other codes (e.g. occ 1 / 2 / 3) is read on its own, otherwise one

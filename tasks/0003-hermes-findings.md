@@ -1,6 +1,6 @@
 # 0003: What the real data showed (report 0002): second visits, Biotaviz proportions, stage labels
 
-- **Status:** in progress (hermes report written 2026-12-01; awaiting checker)
+- **Status:** done (checked by Claude 2026-12-02; the drive-list label of report Problem 1: patch 0035, task 0005)
 - **Owner:** Claude (code, patch 0030), hermes (run on the real data, report)
 - **Patch:** 0030 (after 0025–0029, rebased on `main`)
 

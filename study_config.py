@@ -31,7 +31,7 @@ import guards as G
 FILE = Path(__file__).resolve().with_name("studies.toml")
 CANONICAL = ("screening", "baseline", "mid", "mid2", "follow-up", "follow-up2")   # skin_engine.TIMEPOINT_ORDER
 STUDY_KEYS = {"name", "diseases", "id_prefixes", "timepoints", "manual", "observational"}
-DISEASE_KEYS = {"labels", "stages", "global_score", "local_score", "response", "related"}
+DISEASE_KEYS = {"labels", "stages", "stage_order", "global_score", "local_score", "response", "related"}
 RESPONSE_KEYS = {"score", "rule", "responder", "partial", "complete", "name"}
 RESPONSE_RULES = ("reduction", "at_most")
 
@@ -62,6 +62,20 @@ def studies() -> list:
 def timepoint_overrides() -> dict:
     return {(str(s), str(label).strip()): tp for s, st in config().get("studies", {}).items()
             for label, tp in st.get("timepoints", {}).items()}
+
+
+def stage_rank(disease) -> dict:
+    """{stage label (lower case): level} from [diseases.X].stage_order (0 = mildest); {} without an order."""
+    order = config().get("diseases", {}).get(str(disease), {}).get("stage_order", [])
+    return {str(label).strip().lower(): level for level, labels in enumerate(order) for label in labels}
+
+
+def stage_ranks() -> dict:
+    """{stage label: level} of every disease with a stage order (a label belongs to one disease)."""
+    out = {}
+    for d in config().get("diseases", {}):
+        out.update(stage_rank(d))
+    return out
 
 
 def observational(study) -> bool:
@@ -151,6 +165,14 @@ def check(cfg: dict) -> list:
                     problems.append(f"diseases.{d}.response.responder is a share of baseline (0 to 1)")
                 if "partial" in resp and not 0 < resp["partial"] < resp.get("responder", 1):
                     problems.append(f"diseases.{d}.response.partial is a share below responder")
+        order = v.get("stage_order", [])
+        if not (isinstance(order, list) and all(isinstance(x, list) and all(isinstance(y, str) for y in x)
+                                                 for x in order)):
+            problems.append(f"diseases.{d}.stage_order is a list of lists of labels (one list per level)")
+        else:
+            flat = [y.strip().lower() for x in order for y in x]
+            if len(flat) != len(set(flat)):
+                problems.append(f"diseases.{d}.stage_order: a label is on more than one level")
         if not isinstance(v.get("related", []), list):
             problems.append(f"diseases.{d}.related must be a list")
     seen_prefix = {}

@@ -48,13 +48,17 @@ CHDR1806_SKINERGY_PSORIASIS/
   divided by the root total, and the reads of the root not assigned at that rank become "Unclassified".
 - **Nothing is loaded until you click Load.** Loaded files stay loaded when you switch pages; changing
   a file on the drive (or the rank, modality or part) reloads after the next click / **Rescan**.
-- **Metadata of the loaded files.** Every data file has its own metadata file. When you click Load, the one
-  metadata file of every loaded data file is picked: a file that holds sample ids of the data file wins over
-  one that holds none; among those, the most similar name (study number, skin / gut / blister / plasma,
-  version V1 / V2) wins. Data setup > "Metadata files" shows the file picked per data file and how many of
-  its sample ids it holds. Only these files are used: no other metadata (reference table, mapping table) is
-  looked for. The picked files are combined into one table, kept in memory only (downloadable as CSV on Data
-  setup; no file is written). Rows are combined on `study + sample_id` (`LCAB_ID` also
+- **Metadata of the loaded studies.** Every data file has its own metadata file. When you click Load, one
+  metadata file is picked for **every data file of the studies loaded**, also for the modalities that are not
+  loaded: of the newest version of each file (`_V2` over `_V1`, same name otherwise), a file that holds sample
+  ids of the data file wins over one that holds none; among those, the most similar name (study number,
+  skin / gut / blister / plasma) wins. These files are combined per study, so that what one modality's metadata
+  lacks (a stage, a skin type, a global severity) comes from another's, matched on patient, site and timepoint:
+  loading only the energy files still gives their samples the group, stage and scores of the skin metadata.
+  Data setup > "Metadata files" shows the file picked per data file and how many of its sample ids it holds.
+  No other metadata (reference table, mapping table) is looked for. The combined table is kept in memory only
+  (downloadable as CSV on Data setup; no file is written). Visit codes found only in the metadata of a modality
+  that is not loaded are proposed per metadata file, so they are not mixed with another file's codes. Rows are combined on `study + sample_id` (`LCAB_ID` also
   counts as sample id; rows without a sample id: study + subject + site + lesion status + timepoint). A
   file can add rows and fill blanks of another file. Where files disagree on a value, **the file in the
   study's own CHDR folder wins** (if those files agree among themselves); otherwise the value is left
@@ -86,7 +90,7 @@ Default paths can be set in `views/data_setup.py` (`DEFAULTS`) or with the envir
 
 | Modality | Source |
 |---|---|
-| Metadata (all modalities) | Drive: the metadata file of every loaded data file (one per data file, in the `metadata/` folders), combined (see above). Manual: ONE metadata file, `meta_data_all_complete.csv` (blank: the one in the sequencing folder); an uploaded file is deleted again after loading |
+| Metadata (all modalities) | Drive: one metadata file per data file of the loaded studies (newest version, in the `metadata/` folders), combined per study (see above). Manual: ONE metadata file, `meta_data_all_complete.csv` (blank: the one in the sequencing folder); an uploaded file is deleted again after loading |
 | Skin and gut microbiome | Drive: Biotaviz Excel / text files. Manual: filtered Emu tables plus `meta_data_all3_new.csv` |
 | Ceramides | Long table (`study, subject, occ, location, ceramide, value`) or wide (one column per ceramide) |
 | Energy metabolism (1806) | Blister fluid and plasma: `LCAB_ID, Subj_ID, Sampling_time, Succinate, Fumarate, Malate, Isocitrate`. Drive: the site from the metadata `sample source` (by `LCAB_ID`). Manual: the blister file has `Site` (lesional / non-lesional) |
@@ -148,7 +152,8 @@ non-lesional, healthy, nostril, gut, plasma) are never averaged: each is its own
   study contradict each other and are not linked (listed in the notes).
 - **Patient.** Ids are trimmed and `12.0` / `012` become `12`. When a table writes the subject
   differently from the metadata file (`902_XY` vs `902`), the rule that matches most patients of a
-  study is used and reported under "Loading notes" on the Data setup page. Check that note.
+  study is used and reported in the loading notes on the Data setup page ("To check after loading" when not
+  every patient is linked).
 - **Timepoint.** Every file keeps its own labels. On the Data setup page each label is assigned to
   `baseline`, `mid`, `mid2` (a second visit between mid and follow-up, e.g. 1947 `visit2.1`),
   `follow-up` or `follow-up2` (a second visit after follow-up, e.g. 1806 energy `112`). The proposal takes the earliest label of a study as baseline and
@@ -177,7 +182,11 @@ number is used as written; it must mean the same thing for every ceramide in the
 
 - **Data setup** opens, once data is loaded, with an overview: a card per study (disease, patients per group,
   timepoints, modalities), patients per study / group / modality (hover: per timepoint and site), and patients per
-  combination of modalities.
+  combination of modalities. Loading notes: **"To check after loading"** lists only what needs a look (data left
+  out, values that disagree, something not found, patients not linked); notes that only say a step went as it
+  should (rows read, samples matched, design rules applied) are under "All loading notes", closed. Which notes are
+  routine is listed in `loading_notes.py`; any other note is shown. The modality pages show only the notes to
+  check. "Metadata discrepancies" appears only when there are any.
 - **Literature tab** on every single-modality page: published findings for the loaded diseases (from
   `literature/findings.csv`; related diseases where there are none), each with a descriptive check against the
   selected samples (not a test). The readable overview is `literature/overview.md`.
@@ -217,12 +226,17 @@ number is used as written; it must mean the same thing for every ceramide in the
 ## Severity scores and colours
 
 - **Severity / stage** (text): MF stage, or mild / moderate / severe from PASI. Default colours, blue
-  (mildest) to red (most severe); healthy volunteers are always green.
+  (mildest) to red (most severe); healthy volunteers are always green. The stage is that of the sample's visit:
+  it can rise over the visits but never fall (a lower stage after a higher one keeps the higher one and is
+  listed in the loading notes; order: `stage_order` in `studies.toml`). A visit without a stage has that of the
+  last earlier visit with one.
 - **Global severity** (number): the `global_severity` column of the metadata file (PASI for
   psoriasis, mSWAT for MF), the score of one visit, so every timepoint keeps its own value. A sample matched to a
   metadata row (by sample id, or patient + site + timepoint) keeps that row's value. Any other sample of
   that **study, patient and timepoint** gets the visit's value when all rows of the visit agree;
   otherwise it is missing (nothing is averaged or maximised; the loading notes list such visits).
+  A 0 on a patient's non-lesional row (skin, nostril, blister, plasma, gut) while the lesional rows of that
+  visit have a score is ignored: that sample gets the visit's score.
   Healthy volunteers have 0 (and stay green in the plots). When timepoints are averaged per patient,
   the patient's global severity is the mean over those timepoints.
 - **Local severity** (number): the `local_severity` of the matched metadata row (see "Metadata: one
@@ -262,6 +276,7 @@ subtypes.py          clusters of patients (candidate endotypes)
 literature.py        published findings per modality and disease, and the descriptive check against the data
 literature/          overview.md, skinergy.md (literature overviews), findings.csv, references.csv (see literature/README.md)
 overview.py          Data setup overview: study cards, patients per study / group / modality, modality overlap
+loading_notes.py     which loading notes are routine (hidden under "All loading notes") and which to check
 demo_spec.toml       what the demo drive looks like: rounded values only (see its header, tasks/0002)
 studies.toml         the rules per study and disease (timepoints, id prefixes, diseases); study_config.py reads it
 guards.py            privacy checks for files that may leave myDRE (no ids, dates, file names or paths)

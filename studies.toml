@@ -14,6 +14,9 @@ format = 1
 # ------------------------------------------------------------------ diseases
 # labels: the group / diagnosis labels of the metadata that mean this disease (lower case).
 # stages: diagnosis labels that are a stage (or subtype) of the disease (kept as the stage).
+# stage_order: the stages from mild to severe, one list per level (labels of one level are not ordered among
+#   themselves). A stage can rise over the visits but never fall: a later visit with a lower stage keeps the earlier
+#   (higher) one, and Data setup lists it. Labels not in stage_order (subtypes such as FMF) are not compared.
 # global_score / local_score: what the metadata's global_severity / local_severity hold for this disease.
 # response: who responds to treatment, from global_severity at baseline and at a later visit (response.py):
 #   rule "reduction": responder when the score fell by at least `responder` (a share of baseline), partial when by
@@ -24,7 +27,8 @@ format = 1
 
 [diseases.MF]
 labels = ["mf", "ctcl", "fmf", "sezary", "sézary", "mycosis fungoides"]
-stages = ["ia", "ib", "iia", "iib", "iiia", "iiia1", "iiia2", "iva", "iva1", "iva2", "fmf", "sezary"]
+stages = ["ia", "ib", "iia", "iib", "iiia", "iiia1", "iiia2", "iiib", "iva", "iva1", "iva2", "ivb", "fmf", "sezary"]
+stage_order = [["ia"], ["ib"], ["iia"], ["iib"], ["iii", "iiia", "iiia1", "iiia2", "iiib"], ["iv", "iva", "iva1", "iva2"], ["ivb"]]
 global_score = "mSWAT"
 local_score = "CAILS"
 response = { score = "mSWAT", rule = "reduction", responder = 0.5, complete = 1.0, name = "mSWAT -50% (partial response or better)" }
@@ -91,7 +95,7 @@ manual = { emu_folders = ["CHDR2230_SK/output_emu_99_emu_db"] }
 name = "early MF"
 diseases = ["MF"]
 id_prefixes = ["1947", "1394"]
-timepoints = { visit1 = "baseline", visit2 = "mid", "visit2.1" = "mid2", visit99 = "follow-up", "2" = "baseline", "61" = "mid", "62" = "mid2", "99" = "follow-up" }
+timepoints = { visit1 = "baseline", visit2 = "mid", "visit2.1" = "mid2", visit99 = "follow-up", "2" = "baseline", "61" = "mid", "62" = "mid2", "99" = "follow-up", d1 = "mid", d83 = "follow-up" }   # gut d1 / d83: the gut samples are taken at the mid and follow-up visits
 manual = { emu_folders = ["CHDR1947_SK/output_emu_99_emu_db", "CHDR1806_SK_FC_and_CHDR1947_FC/output_emu_99_emu_db"] }
 
 [studies.1806]

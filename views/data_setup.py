@@ -15,6 +15,7 @@ import streamlit as st
 import datasets as DS
 import discovery as D
 import load_studies as L
+import loading_notes as LN
 import modalities as R
 import overview as O
 from ceramide_loader import ceramide_dataset
@@ -198,10 +199,11 @@ def score_check(datasets: dict, metadata_file) -> pd.DataFrame:
         num = DS.to_number(tab["in file"])
         differs = num.notna() & ~np.isclose(num.fillna(0), tab["used"].fillna(np.inf))
         # the differences the caption calls expected are not counted: a local severity is kept for lesional
-        # samples only, and a 0 global severity of a patient's non-lesional / nostril row takes the lesional value
+        # samples only, and a 0 global severity of a patient's non-lesional row (skin, nostril, blister, plasma,
+        # gut ...) is ignored when the lesional rows of the visit have a score: it takes the visit's score
         expected = (((tab["score"] == "local_severity") & tab["site (app)"].ne("lesional"))
-                    | ((tab["score"] == "global_severity") & num.eq(0)
-                       & tab["site (app)"].isin(["non-lesional", "nostril"])))
+                    | ((tab["score"] == "global_severity") & num.eq(0) & tab["used"].gt(0)
+                       & ~tab["site (app)"].isin(["lesional", "healthy"])))
         tab["differs"] = differs & ~expected
     return tab
 
@@ -227,7 +229,8 @@ def _score_check(bundle):
                    f"found (global severity, no local severity). 'in file' is the value written in the matched row, "
                    f"'used' the value in the plots and tests. Expected differences, not counted: a local severity is "
                    f"only kept for lesional samples; healthy volunteers have global severity 0; a row without its own "
-                   f"global severity takes the value of the same patient at the same study and timepoint.")
+                   f"global severity takes the value of the same patient at the same study and timepoint; a 0 on a "
+                   f"non-lesional row is ignored when the lesional rows of that visit have a score.")
         only = st.checkbox("Only rows that differ", value=n_diff > 0, key="chk_only")
         c1, c2 = st.columns(2)
         score = c1.radio("Score", ["local_severity", "global_severity"], horizontal=True, key="chk_score")
@@ -343,8 +346,8 @@ def _item_settings(item) -> dict:
 
 
 def load_bundle_drive(items: list, metadata_files: list, rank: str, saved_map=None) -> dict:
-    """V2: load the chosen data files of the drive with the combined metadata of their metadata files (one per
-    data file, see discovery.match_metadata; kept in memory only).
+    """V2: load the chosen data files of the drive with the combined metadata of their studies (one metadata file
+    per data file of those studies, see discovery.match_metadata; kept in memory only).
     items: dicts from discovery.scan (modality / part as chosen); metadata_files: [(path, study)]."""
     datasets, status, notes = {}, {}, []
     disc = pd.DataFrame()
@@ -356,7 +359,7 @@ def load_bundle_drive(items: list, metadata_files: list, rank: str, saved_map=No
         # (loading notes) and left out; it is never filled in from another file.
         # Pass the combined frame in memory to the downstream loaders — no file on disk is needed.
         meta_df = combined.drop(columns=["_files"], errors="ignore").copy()
-        ref = DS.load_metadata_reference(meta_df)
+        ref = DS.load_metadata_reference(combined)          # with each row's metadata file (timepoint proposal)
         notes += ref.notes
         status["Metadata"] = (f"{len(metadata_files)} file(s) combined ("
                               + ", ".join(os.path.basename(p) for p, _ in metadata_files)
@@ -428,16 +431,18 @@ def _render_drive():
     for stdy in studies:
         for n in stdy.notes:
             st.caption(f"⚠ {n}")
-    with st.expander(f"Metadata files: {len(used_paths)} of {len(meta_files)} used for the loaded files", expanded=False):
-        st.caption("Every loaded data file uses ONE metadata file: one that holds sample ids of the data file, the "
-                   "most similar name winning (study number, skin / gut / blister / plasma, version). Only those files "
-                   "are combined, in memory; no other metadata is looked for.")
+    with st.expander(f"Metadata files: {len(used_paths)} of {len(meta_files)} used for the loaded studies", expanded=False):
+        st.caption("Every data file of the loaded studies (also of modalities that are not loaded) has ONE metadata "
+                   "file: of the newest version of each file, one that holds sample ids of the data file, the most "
+                   "similar name winning (study number, skin / gut / blister / plasma). These files are combined per "
+                   "study, in memory, so that what one modality's metadata lacks comes from another's (matched on "
+                   "patient, site and timepoint). No other metadata is looked for.")
         C.table(pd.DataFrame([{"used": "yes" if p in used_paths else "",
                                "study folder": Path(p).parent.parent.name if Path(p).parent.name.lower() == "metadata"
                                else Path(p).parent.name, "file": os.path.basename(p), "path": p}
                               for p, _ in meta_files]))
         if len(meta_match):
-            st.markdown("**Metadata per loaded data file**")
+            st.markdown("**Metadata file per data file**")
             C.table(meta_match)
         for n in match_notes:
             st.caption(f"⚠ {n}")
@@ -576,10 +581,9 @@ def _bundle_sections(bundle):
     C.table(pd.DataFrame([{"modality": k, "status": v} for k, v in bundle["status"].items()]))
     disc = bundle.get("discrepancies")
     if disc is not None and bundle.get("source") == "drive":
-        with st.expander(f"Metadata discrepancies ({len(disc)})", expanded=len(disc) > 0):
-            if not len(disc):
-                st.write("The metadata files agree with each other and with the data files.")
-            else:
+        disc = disc[disc["kind"].ne(D.LINK)]           # patient ids linked across files are matches (loading notes)
+        if len(disc):
+            with st.expander(f"Metadata discrepancies ({len(disc)})", expanded=True):
                 st.caption("Where metadata files disagree, the file in the study's own CHDR folder wins (if its files "
                            "agree among themselves); otherwise the value is left missing. 'used' is the value the "
                            "dashboard uses; 'values' every value found, with its file.")
@@ -630,7 +634,18 @@ def _bundle_sections(bundle):
     C.table(DS.coverage(datasets))
     _score_check(bundle)
     notes = bundle["notes"] + bundle.get("tp_notes", [])
+    check, _ = LN.split(notes)
+    if check:
+        with st.expander(f"To check after loading ({len(check)})", expanded=True):
+            st.caption("Data left out, values that disagree, something not found: worth a look in the data or the "
+                       "metadata file.")
+            for n in check:
+                st.write("•", n)
+    elif notes:
+        st.caption("Loaded without anything to check.")
     if notes:
-        with st.expander(f"Loading notes ({len(notes)}): patient matching, missing values", expanded=True):
+        with st.expander(f"All loading notes ({len(notes)})", expanded=False):
+            st.caption("Every step of the loading, also the ones that went as they should (loading_notes.py says "
+                       "which are routine).")
             for n in notes:
                 st.write("•", n)

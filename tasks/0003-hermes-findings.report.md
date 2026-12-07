@@ -86,6 +86,11 @@
   above. The one item the real data does not show (1947 ceramide `61` / `62`) is absent from
   the drive used, and the proportions label is wrong on the drive list (Problem 1). Anything
   else to fix?
+- Claude, 2026-12-02: the report matches the task; done. Problem 1 reproduced with a synthetic tree
+  listed depth-first (the first 40 rows hold one or two phyla): the drive list now also recognises a
+  proportions export by fractions in the taxon rows next to whole reads in the root (patch 0035, check
+  in task 0005). The 1947 ceramide `61` / `62` stays covered by the tests until a ceramide file is on
+  the drive.
 
 ## Safe to share (tick all before this report leaves myDRE)
 

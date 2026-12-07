@@ -72,6 +72,10 @@
   same counts as report 0003; no new page; Response / Cross-disease / Subtypes open on
   every page with the counts above and one "too few" message (energy response comparison);
   Literature shows findings on all three pages without error. Anything to fix?
+- Claude, 2026-12-02: the report matches the task; done. Problem 1: by design (2230 is observational;
+  the tab's caption says so above the table). The "too few" message on energy is expected (the
+  comparison needs 3 responders and 3 non-responders with samples at the chosen site). Problem 2:
+  patch 0035.
 
 ## Safe to share (tick all before this report leaves myDRE)
 

@@ -6,6 +6,7 @@ import streamlit as st
 import skin_engine as E
 import skin_plots as P
 import analysis as A
+import loading_notes as LN
 import modalities as R
 from views import _cohort as CO
 from views import _common as C
@@ -45,7 +46,7 @@ def render(compartment):
     with tabs[0]:
         C.overview(md, int((mat > 0).any().sum()), f"{rank.capitalize()}-level taxa")
         LV.summary(ds, md)
-        for note in ds.notes:
+        for note in LN.split(ds.notes)[0]:          # only notes worth a look (loading_notes.py)
             st.caption(note)
     with tabs[1]:
         split = st.selectbox("Split by", ["none", "study", "group"] + (["skin_type"] if compartment == "skin" else [])

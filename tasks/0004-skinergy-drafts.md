@@ -1,6 +1,6 @@
 # 0004: Prepare for SKINERGY: draft loaders, response, cross-disease and subtype tabs, literature
 
-- **Status:** in progress (hermes report written 2026-12-01; awaiting checker)
+- **Status:** done (checked by Claude 2026-12-02)
 - **Owner:** Claude (code, patches 0031–0032), hermes (apply, run the tests and the existing real data, report)
 - **Patch:** 0031–0033 (after 0025–0030)
 
