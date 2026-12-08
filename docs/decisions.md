@@ -193,6 +193,19 @@ so in the old one.
   X2 / LE2, a `lesion_number` column). Without a code the lesions keep sharing the rank. *Why:* maintainer's rule;
   equal whole-number scores are common, and they were averaged.
 
+## 2026-12-08: overlap and added value of two modalities
+
+- **Ridge, with the penalty chosen by cross-validation inside the training patients** (the smallest error, not the
+  'one standard error' rule). *Why:* many features and few patients need shrinkage; the maintainer asked for no
+  more than the data ask for. Lasso was not used: with correlated features it picks one of a group at random.
+- **Every number is out-of-fold, folds of whole patients stratified by study;** outcome standardised and
+  features centred within study (within the visit's pair for lesional against non-lesional). *Why:* in-sample
+  residuals of a penalised model are too small, and study levels are batch or another severity score.
+- **'Beyond' is cross-fitted:** the second block minus what the first predicts of it explains the first block's
+  residual. *Why:* otherwise the second block can explain the first block's signal that shrinkage left behind.
+- **The PCoA is computed from one block alone;** study, site and skin type are labels. The constrained view
+  partials them out. *Why:* maintainer's question; they are not data of the block.
+
 ## 2026-12-07: batch effects and the public reference
 
 - **Groups are compared within a study, never across.** Patients against healthy volunteers: the volunteers of the

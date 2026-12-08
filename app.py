@@ -2,7 +2,7 @@
 import streamlit as st
 
 import modalities as R
-from views import batch_reference, data_setup, explore, integrated
+from views import batch_reference, data_setup, explore, integrated, overlap
 
 st.set_page_config(page_title="Skin multi-omics", layout="wide")
 
@@ -18,6 +18,7 @@ pages = {
     "Single modality": [st.Page(R.page_function(v), title=R.title(v.key), url_path=v.key)
                         for v in R.page_views(st.session_state.get("bundle", {}).get("datasets", {}))],
     "Across modalities": [st.Page(integrated.render, title="Integrated analysis", url_path="integrated"),
+                          st.Page(overlap.render, title="Overlap & added value", url_path="overlap"),
                           st.Page(explore.render, title="Subset explorer", url_path="explore")],
 }
 st.navigation(pages).run()

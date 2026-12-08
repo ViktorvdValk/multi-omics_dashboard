@@ -233,6 +233,14 @@ number is used as written; it must mean the same thing for every ceramide in the
   combined space of several modalities that can be saved and compared with the others. The **Integration
   approach** presets select the views of SKINERGY's three approaches: lesional site biology, systemic effects
   (lesional skin with blood and plasma), cross-disease (coloured by group).
+- **Overlap & added value**: what two modalities of the same lesion (default: ceramides and the skin microbiome)
+  explain of local severity, global severity, lesional against non-lesional skin and response: each alone, both
+  together, the part they share and the part only one has (commonality analysis on out-of-fold R²), and how much
+  the second explains of what the first leaves (cross-fitted residuals, permutation of whole patients). Ridge
+  regression with the penalty chosen by cross-validation inside the training patients; outcome and features
+  within study. Also how much of one block's variation the other predicts (no outcome), the residual as colour on
+  the second block's PCoA (study, site and skin type are labels only) and along its own axis (partial redundancy
+  analysis), and the features that carry it.
 - **Subset explorer**: pick the samples of one dataset, narrow them down with criteria (for example
   local severity = 8, or disease group is MF), then (1) plot that dataset as an ordination of the
   selected samples coloured by any variable, or (2) plot two variables against each other. A variable
@@ -289,6 +297,7 @@ signatures.py        gene / protein signature scores (type 2, IL-17, interferon,
 response.py          response per patient (studies.toml rules); responders vs non-responders
 crossdisease.py      each disease vs healthy volunteers; shared, specific and opposite features
 subtypes.py          clusters of patients (candidate endotypes)
+added_value.py       overlap and added value of two modalities for an outcome (ridge, cross-fitted residuals)
 batch.py             batch effects: confounding, study effect, bridges, stratified tests, ComBat (pictures only)
 reference.py         the public reference: reading, harmonising, positioning within cohorts
 reference/           build_reference.py and sources.toml: build PUBLIC_REFERENCE outside myDRE (see its README)
