@@ -4,6 +4,15 @@ Choices made on purpose, newest first, each with the reason. Agents: do not undo
 seems to need that, stop and ask the maintainer. To change a decision, add a new entry that replaces it, and say
 so in the old one.
 
+## 2026-12-07: where a global severity comes from
+
+- **Every used local and global severity names its metadata file** (Data setup > Check every sample: "used comes
+  from": this sample's own row, or the rows of its visit). *Why:* the maintainer saw values that seemed to come
+  from another file than expected; with several files combined per study, the source has to be visible.
+- **Of the files that hold about as many of a data file's ids (90%), the most recently modified is used**, before
+  name similarity; a note to check names the others. *Why:* a corrected metadata file saved under a new name next
+  to the old one was a tie on name, and the old file (first in alphabetical order) won, so its values were used.
+
 ## 2026-12-02: the combined metadata of a study
 
 - **One metadata file per data file (the newest version), for every data file of the loaded studies, combined
@@ -183,6 +192,24 @@ so in the old one.
   severity the lesion number decides too. The number comes from the lesion code (NGID `lesion_site` L1 / L2, codes
   X2 / LE2, a `lesion_number` column). Without a code the lesions keep sharing the rank. *Why:* maintainer's rule;
   equal whole-number scores are common, and they were averaged.
+
+## 2026-12-07: batch effects and the public reference
+
+- **Groups are compared within a study, never across.** Patients against healthy volunteers: the volunteers of the
+  patients' own study only (literature check, cross-disease); before, a study without volunteers (2230) was
+  compared with another study's volunteers (1947), which is batch. Such a study now takes part through lesional
+  against non-lesional skin of the same patients. Responders, severity correlations: per study, combined
+  (Stouffer, weighted by size; `batch.stratified_mwu`). Subtypes: the association with study is shown, and
+  'Centre within study' clusters without it. *Why:* every study was sampled, stored and measured on its own.
+- **ComBat for pictures only,** and only where every study (or cohort) holds every group. *Why:* with a group in one
+  batch only, ComBat removes the group with the batch.
+- **The sequencing run / plate (`batch` column) is read per sample** (matched by sample id) and checked for
+  confounding with timepoint, group and site; nothing is corrected for it automatically.
+- **Public data: only differences within a cohort are compared** (standardised effects, random-effects pool,
+  percentiles of each cohort's own controls). Raw values of different cohorts are never compared. *Why:* every
+  public cohort is its own batch (lab, primers, platform, bioinformatics, units).
+- **The public reference is built outside myDRE** (`reference/build_reference.py`) and comes in through the Z:
+  drive as `PUBLIC_REFERENCE`, like other new data. It holds public data only; the dashboard reads it where it is.
 
 ## 2026-11-30: code review
 

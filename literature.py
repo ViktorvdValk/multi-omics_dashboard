@@ -9,7 +9,10 @@ literature.py -- what is known from the literature, per modality and disease, an
 
 Every single-modality page has a 'Literature' tab (views/_literature.py): the findings for the diseases that are
 loaded, each with a check against the samples selected on the page. That check is DESCRIPTIVE: the direction of
-medians (or of a rank correlation), never a test, and it says nothing about significance. A modality without
+medians (or of a rank correlation), never a test, and it says nothing about significance. Between groups it compares
+within a study only (patients with their own study's healthy volunteers, responders with non-responders of the
+same study, severity correlations per study), weighting the studies by size: a difference between studies can be
+batch (batch.py). A modality without
 published findings for a loaded disease shows the findings of related diseases, marked as such.
 
     python literature.py --bib > references.bib      the references as BibTeX, for a reference manager
@@ -214,6 +217,29 @@ def _rank_corr(x: pd.Series, y: pd.Series) -> float:
     return float(x[ok].rank().corr(y[ok].rank()))
 
 
+def _combine_medians(groups: list, kind: str, unit, left_out: list) -> dict:
+    """Direction of group a vs group b from per-study pairs (a, b): the size-weighted mean of the per-study median
+    differences, so that a difference between studies (batch) never becomes a difference between groups."""
+    diffs = [a.median() - b.median() for a, b in groups]
+    sizes = [len(a) + len(b) for a, b in groups]
+    scales = [max(abs(a.median()), abs(b.median())) if kind != "ln" else 1.0 for a, b in groups]
+    d, scale = float(np.average(diffs, weights=sizes)), float(np.average(scales, weights=sizes))
+    direction = "none" if abs(d) < SAME_MEDIANS * scale else _sign(d)
+    na, nb = sum(len(a) for a, _ in groups), sum(len(b) for _, b in groups)
+    ua, ub = (unit, unit) if isinstance(unit, str) else unit
+    if len(groups) == 1:
+        a, b = groups[0]
+        text = f"{ARROWS[direction]} median {_fmt(a.median(), kind)} vs {_fmt(b.median(), kind)} "
+        text += f"({na} vs {nb} people)" if ua == ub else f"({na} {ua} vs {nb} {ub})"
+    else:
+        same = sum(_sign(x) == direction for x in diffs)
+        text = (f"{ARROWS[direction]} in {same} of {len(groups)} studies, each against its own "
+                f"{'healthy volunteers' if ua == ub else ub} ({na} vs {nb})")
+    if left_out:
+        text += f"; study {', '.join(left_out)} left out (too few of its own)"
+    return {"direction": direction, "text": text}
+
+
 def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
     """What the selected samples (md) show for one finding, for the patients of `disease`.
     Returns {'direction': up/down/none/None, 'text': ...}. Descriptive only: medians or a rank correlation."""
@@ -222,11 +248,14 @@ def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
         return {"direction": None, "text": kind}
     v = v.reindex(md.index)
     dis = md["group"].map(disease_of).eq(disease)
-    healthy = md["group"].astype(str).str.lower().eq(HEALTHY) & md["study"].isin(md.loc[dis, "study"].unique())
+    healthy = md["group"].astype(str).str.lower().eq(HEALTHY)
     site = md["site"].astype(str)
     tp = md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str)
     comp = finding["comparison"]
     own_site = finding["site"] or (R.view(ds.name).default_site if R.view(ds.name) else "lesional")
+
+    study = md["study"].astype(str)
+    studies = sorted(study[dis].unique())
 
     def per_patient(mask):
         return v[mask].groupby(md.loc[mask, "patient"].astype(str)).mean().dropna()
@@ -245,24 +274,33 @@ def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
     if comp in ("lesional_vs_healthy", "nonlesional_vs_healthy", "patients_vs_healthy"):
         psite = {"lesional_vs_healthy": "lesional", "nonlesional_vs_healthy": "non-lesional"}.get(comp, own_site)
         hsite = (psite,) if comp == "patients_vs_healthy" else ("healthy", "non-lesional")
-        p = per_patient(dis & site.eq(psite))
-        h = per_patient(healthy & site.isin(hsite))
-        if len(p) < MIN_GROUP or len(h) < MIN_GROUP:
-            return {"direction": None, "text": f"too few people ({len(p)} patients, {len(h)} healthy)"}
-        mp, mh = p.median(), h.median()
-        scale = max(abs(mp), abs(mh)) if kind != "ln" else 1.0        # ln: a difference of 0.1 is about 10%
-        direction = "none" if abs(mp - mh) < SAME_MEDIANS * scale else _sign(mp - mh)
-        return {"direction": direction, "text": f"{ARROWS[direction]} median {_fmt(mp, kind)} vs {_fmt(mh, kind)} "
-                                                f"({len(p)} vs {len(h)} people)"}
+        groups, left_out = [], []
+        for s in studies:                                    # batch: patients against their own study's volunteers
+            ins = study.eq(s)
+            p, h = per_patient(dis & ins & site.eq(psite)), per_patient(healthy & ins & site.isin(hsite))
+            (groups.append((p, h)) if len(p) >= MIN_GROUP and len(h) >= MIN_GROUP else left_out.append(s))
+        if not groups:
+            return {"direction": None, "text": "too few people: no study with at least 3 of its own patients and 3 "
+                                               "of its own healthy volunteers here (patients are not compared with other studies' "
+                                               "volunteers: batch)"}
+        return _combine_medians(groups, kind, "people", left_out)
     if comp in ("with_global_severity", "with_local_severity"):
         col = "global_severity" if comp == "with_global_severity" else "local_severity"
         mask = dis & site.eq(own_site if comp == "with_global_severity" else "lesional")
-        r = _rank_corr(v[mask], pd.to_numeric(md.loc[mask, col], errors="coerce"))
-        if pd.isna(r):
+        score = pd.to_numeric(md[col], errors="coerce") if col in md else pd.Series(np.nan, index=md.index)
+        rs, ns = [], []
+        for s in studies:                                    # within study: scores and batches differ between them
+            m = mask & study.eq(s)
+            r = _rank_corr(v[m], score[m])
+            if not pd.isna(r):
+                rs.append(r), ns.append(int((v[m].notna() & score[m].notna()).sum()))
+        if not rs:
             return {"direction": None, "text": "too few samples with a severity score"}
+        r = float(np.average(rs, weights=ns))
         direction = "none" if abs(r) < SAME_CORR else _sign(r)
+        where = f", within {len(rs)} studies" if len(rs) > 1 else ""
         return {"direction": direction, "text": f"{ARROWS[direction]} rank correlation {r:+.2f} "
-                                                f"(n {int((v[mask].notna()).sum())})"}
+                                                f"(n {sum(ns)}{where})"}
     if comp == "over_treatment":
         order = {t: i for i, t in enumerate(E.TIMEPOINT_ORDER)}
         mask = dis & site.eq(own_site) & tp.isin(order)
@@ -285,15 +323,15 @@ def check(ds, md: pd.DataFrame, finding, disease: str) -> dict:
         pat = md["patient"].astype(str)
         at_base = pd.Series([base.get(p) == t for p, t in zip(pat, tp)], index=md.index) & site.eq(own_site)
         vals = v[at_base].groupby(pat[at_base]).mean().dropna()
-        r = vals[vals.index.isin(table.index[table["response"].isin(RS.RESPONDING)])]
-        n = vals[vals.index.isin(table.index[table["response"].eq("non-responder")])]
-        if len(r) < MIN_GROUP or len(n) < MIN_GROUP:
-            return {"direction": None, "text": f"too few responders ({len(r)}) or non-responders ({len(n)})"}
-        mr, mn = r.median(), n.median()
-        scale = max(abs(mr), abs(mn)) if kind != "ln" else 1.0
-        direction = "none" if abs(mr - mn) < SAME_MEDIANS * scale else _sign(mr - mn)
-        return {"direction": direction, "text": f"{ARROWS[direction]} median {_fmt(mr, kind)} vs {_fmt(mn, kind)} "
-                                                f"({len(r)} responders vs {len(n)} non-responders)"}
+        groups, left_out = [], []
+        for s in sorted(set(table["study"].astype(str))):
+            t = table[table["study"].astype(str).eq(s)]
+            r = vals[vals.index.isin(t.index[t["response"].isin(RS.RESPONDING)])]
+            n = vals[vals.index.isin(t.index[t["response"].eq("non-responder")])]
+            (groups.append((r, n)) if len(r) >= MIN_GROUP and len(n) >= MIN_GROUP else left_out.append(s))
+        if not groups:
+            return {"direction": None, "text": "too few responders or non-responders (at least 3 of each in a study)"}
+        return _combine_medians(groups, kind, ("responders", "non-responders"), left_out)
     return {"direction": None, "text": "comparison not computed"}
 
 

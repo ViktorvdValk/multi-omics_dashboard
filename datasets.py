@@ -29,6 +29,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -522,7 +524,16 @@ def load_metadata_reference(path, pasi_cutoffs=(10, 20)) -> MetadataReference:
                          "stage": _text(get("stage")).str.lower().replace({"none": "", "unknown": "", "nan": ""}),
                          # the metadata file a row comes from (combined metadata: the first of its files)
                          "metadata_file": _text(get("_files")).str.split(",").str[0].str.strip(),
+                         # the file(s) its global / local severity comes from (combined metadata: discovery)
+                         "global_from": _text(get("_from_global_severity")),
+                         "local_from": _text(get("_from_local_severity")),
+                         # sequencing run / plate of the sample (batch.py); empty where the file has none
+                         "batch": _text(get("batch")),
                          }).reset_index(drop=True)
+    one_file = "" if isinstance(path, pd.DataFrame) else os.path.basename(str(path))   # manual mode: one file
+    for c, src in (("global_severity", "global_from"), ("local_severity", "local_from")):
+        fill = rows[src].eq("") & pd.to_numeric(rows[c], errors="coerce").notna()
+        rows.loc[fill, src] = rows.loc[fill, "metadata_file"].where(rows.loc[fill, "metadata_file"].ne(""), one_file)
     rows["group"] = rows["patient"].map(patients["group"])
     dup = rows["sample_id"].ne("") & rows.duplicated(["study", "sample_id"], keep=False)
     if dup.any():
@@ -644,6 +655,8 @@ def _ignore_zero_global(rows: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
         return rows, None
     rows = rows.copy()
     rows.loc[bad, "global_severity"] = np.nan
+    if "global_from" in rows:
+        rows.loc[bad, "global_from"] = ""
     n_visits = len(set(zip(*(k[bad] for k in keys))))
     return rows, (f"[metadata] {int(bad.sum())} non-lesional row(s) of {n_visits} visit(s) have global severity 0 "
                   f"while the lesional rows of the same visit have a score: the 0 is ignored (a global severity is "
@@ -710,6 +723,10 @@ def _visit_global_severity(rows: pd.DataFrame) -> tuple[pd.Series, str | None]:
     stats = known.groupby(["study", "patient", "timepoint"])["v"].agg(["min", "max"])
     agree = np.isclose(stats["min"], stats["max"])
     visit, conflict = stats.loc[agree, "max"], stats.loc[~agree]
+    src = known["global_from"] if "global_from" in known else pd.Series("", index=known.index)
+    files = known.assign(_src=src.astype(str)).groupby(["study", "patient", "timepoint"])["_src"].agg(
+        lambda s: ", ".join(dict.fromkeys(f for v in s for f in str(v).split(", ") if f)))
+    visit.attrs["files"] = files.reindex(visit.index).to_dict()       # where each visit's value comes from
     if not len(conflict):
         return visit, None
     raw = known["raw_timepoint"].astype(object).where(known["raw_timepoint"].notna(), NO_LABEL).astype(str)
@@ -718,15 +735,17 @@ def _visit_global_severity(rows: pd.DataFrame) -> tuple[pd.Series, str | None]:
     several_codes = (hit.groupby(["study", "patient", "timepoint"])["raw"].nunique() > 1)
     ex = []
     for (sd, pat, t), g in list(hit.groupby(["study", "patient", "timepoint"]))[:3]:
-        parts = g.groupby(["raw", "site"])["v"].agg(lambda v: "/".join(f"{x:g}" for x in sorted(set(v))))
-        ex.append(f"{pat.split('|')[-1]} at {t}: " + ", ".join(f"{v} ({site}, file timepoint '{r}')"
-                                                           for (r, site), v in parts.items()))
+        g = g.assign(_src=g["global_from"].astype(str) if "global_from" in g else "")
+        parts = g.groupby(["raw", "site", "_src"])["v"].agg(lambda v: "/".join(f"{x:g}" for x in sorted(set(v))))
+        ex.append(f"{pat.split('|')[-1]} at {t}: " + ", ".join(
+            f"{v} ({site}, file timepoint '{r}'" + (f", {f}" if f else "") + ")" for (r, site, f), v in parts.items()))
     why = []
     if several_codes.any():
         why.append(f"in {int(several_codes.sum())} of them, several timepoint codes of the metadata file are mapped "
                    f"to the same timepoint (check 'Timepoint labels')")
     if (~several_codes).any():
-        why.append(f"in {int((~several_codes).sum())}, the rows of one timepoint code disagree in the file itself")
+        why.append(f"in {int((~several_codes).sum())}, the rows of one timepoint code disagree (in one file, or "
+                   f"between the files named in the example)")
     note = (f"[metadata] {len(conflict)} visit(s) (same study, patient and timepoint) have different global severity "
             f"values in different rows: {'; '.join(why)}. A sample matched to a row keeps that row's value; other "
             f"samples of these visits have no global severity (nothing is averaged or maximised). E.g. "
@@ -742,6 +761,7 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
         for ds in datasets.values():
             for c in ("local_severity", "global_severity", "skin_type", "body_site"):
                 ds.md[c] = np.nan
+            ds.md["batch"] = ""
             ds.metadata_match = None
         return ["[metadata] no metadata file: group, severity and scores are missing for every dataset"]
     rows = ref.rows.copy()
@@ -774,10 +794,11 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
         lesional = md["site"].eq("lesional")
         n_les = lesional.groupby([md["patient"].astype(str).to_numpy(dtype=object), tp.to_numpy(dtype=object)]).transform("sum")
         out = pd.DataFrame(index=md.index, columns=["matched by", "metadata sample", "local_severity", "skin_type",
-                                                    "body_site"], dtype=object)
+                                                    "body_site", "local severity from"], dtype=object)
         out["matched by"] = "patient only"
         ambiguous = no_lesion = 0
-        own_global = {}                                    # the matched row's own global severity
+        own_global, own_from = {}, {}                      # the matched row's own global severity, its file(s)
+        own_batch = {}                                     # sequencing run / plate of a sample matched by its id
         for i in md.index:
             study, patient, site = str(md.at[i, "study"]), str(md.at[i, "patient"]), str(md.at[i, "site"])
             row, how = None, None
@@ -828,6 +849,8 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
 
             if ids[i] and (study, ids[i]) in by_id.index:
                 row, how = by_id.loc[(study, ids[i])], "sample id"
+                b = row.get("batch", "")
+                own_batch[i] = "" if b is None or (not isinstance(b, str) and pd.isna(b)) else str(b).strip()
                 # a blister / plasma row (or a skin row with no score) may lack the local severity, skin type or
                 # body site: the skin row of that patient and visit has them. Borrow whichever is missing (a blank
                 # local severity counts, even when the matched row is already a 'lesional' row).
@@ -841,23 +864,36 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                         row = row.copy()
                         for c in got:
                             row[c] = extra.get(c)
+                            if c == "local_severity":
+                                row["local_from"] = extra.get("local_from", "")
                         how = f"sample id; {', '.join(c.replace('_', ' ') for c in got)}: {how2}"
             else:
                 row, how = key_match()
             if row is not None:
-                out.loc[i, ["matched by", "metadata sample", "local_severity", "skin_type", "body_site"]] = [
-                    how, row["sample_id"], row["local_severity"], row["skin_type"], row["body_site"]]
+                out.loc[i, ["matched by", "metadata sample", "local_severity", "skin_type", "body_site",
+                            "local severity from"]] = [
+                    how, row["sample_id"], row["local_severity"], row["skin_type"], row["body_site"],
+                    row.get("local_from", "") if pd.notna(pd.to_numeric(row["local_severity"], errors="coerce"))
+                    else ""]
                 own_global[i] = row.get("global_severity", np.nan)
+                own_from[i] = row.get("global_from", "")
             elif (study, patient, tp[i]) in all_visits:
                 out.at[i, "matched by"] = "patient + timepoint"
             if patient not in ref.patients.index:
                 out.at[i, "matched by"] = "not in metadata"
+        md["batch"] = pd.Series(own_batch, dtype=object).reindex(md.index).fillna("").values  # batch.py
         md["local_severity"] = pd.to_numeric(out["local_severity"], errors="coerce").where(lesional).values
         md["skin_type"] = out["skin_type"].values
         md["body_site"] = out["body_site"].fillna("").values
+        keys = list(zip(md["study"].astype(str), md["patient"].astype(str), tp))
         gl = pd.Series(visit.reindex(pd.MultiIndex.from_arrays(
             [md["study"].astype(str), md["patient"].astype(str), tp])).values, index=md.index)
         own = pd.to_numeric(pd.Series(own_global, dtype=object).reindex(md.index), errors="coerce")
+        visit_files = visit.attrs.get("files", {})
+        # where the global severity comes from: the matched row's file(s), else the files of the visit's rows
+        source = pd.Series([f"this sample's row: {own_from.get(i, '')}" if pd.notna(own[i])
+                            else (f"visit ({t}): {visit_files.get(k, '')}" if pd.notna(gl[i]) else "")
+                            for i, k, t in zip(md.index, keys, tp)], index=md.index, dtype=object)
         gl = own.where(own.notna(), pd.to_numeric(gl, errors="coerce"))
         # a non-lesional / nostril sample of a lesional patient carries the patient's (lesional) score; a 0 in the
         # book is "no local measurement" rather than "healthy", so it takes the lesional value of the same visit.
@@ -870,7 +906,10 @@ def apply_sample_metadata(datasets: dict, ref: MetadataReference | None, tab: pd
                 take = pd.Series([les_val.get((s, p, t), np.nan) for s, p, t in
                                  zip(md["study"].astype(str), md["patient"].astype(str), tp)], index=md.index)
                 gl = gl.mask(g0 & take.notna(), take)
+                source = source.mask(g0 & take.notna(), "the lesional samples of the visit (a 0 here is no score)")
         md["global_severity"] = gl.mask(md["group"].eq(E.HEALTHY), 0.0).values
+        source = source.mask(md["group"].eq(E.HEALTHY), "healthy volunteer: 0")
+        out["global severity from"] = source.where(md["global_severity"].notna(), "").values
         if stages:                                         # stage per visit (a stage never falls)
             at = pd.Series([_stage_at(stages.get((s, p)), t) for s, p, t in
                             zip(md["study"].astype(str), md["patient"].astype(str), tp)], index=md.index, dtype=object)

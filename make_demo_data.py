@@ -188,6 +188,8 @@ def main(out):
         pd.DataFrame(rows).to_csv(os.path.join(out, f"energy_{site}.txt"), sep="\t", index=False)
     print(f"Demo data written to {out}/  ({len(meta)} sequencing samples, {len(cer)} ceramide rows, "
           f"{len(energy['blister'])} + {len(energy['plasma'])} energy rows)")
+    import make_demo_reference                     # a synthetic public reference (tab 'Public data')
+    make_demo_reference.make(os.path.join(out, "PUBLIC_REFERENCE"))
     return out
 
 
@@ -614,6 +616,8 @@ def make_demo_drive(out, spec=None):
                                                        f"CHDR{study}_{specimen}_energy_V1.txt"), sep="\t", index=False)
                 pd.DataFrame(meta).to_csv(os.path.join(folder(study, "metadata"),
                                                        f"CHDR{study}_{specimen}_metadata_V1.csv"), index=False)
+    import make_demo_reference                     # a synthetic public reference (tab 'Public data')
+    make_demo_reference.make(os.path.join(out, "PUBLIC_REFERENCE"))
     return out
 
 

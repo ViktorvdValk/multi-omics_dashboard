@@ -10,9 +10,11 @@ import datasets as DS
 import loading_notes as LN
 import skin_engine as E
 import skin_plots as P
+from views import _batch as BV
 from views import _cohort as CO
 from views import _common as C
 from views import _literature as LV
+from views import _reference as RV
 
 
 def missing_values_control(ds, key):
@@ -62,12 +64,20 @@ def render(ds, key, extra_tab=None, prepare=None):
     box_levels, box_colors = (po["levels"], P.scale_colors(po["levels"])) if by_ls else (levels, colors)
 
     cohort = CO.tabs_for(ds)                       # Response, Cross-disease, Subtypes (views/_cohort.py)
+    more = BV.tabs_for(ds) + RV.tabs_for(ds)       # Batch (views/_batch.py), Public data (views/_reference.py)
     names = ["Overview"] + ([extra_tab[0]] if extra_tab else []) + ["Profile", "Features", "Ordination",
-                                                                     "Statistical analysis"] + cohort + ["Literature"]
+                                                                     "Statistical analysis"] + cohort + more + [
+        "Literature"]
     tabs = dict(zip(names, st.tabs(names)))
     for name in cohort:
         with tabs[name]:
             CO.render_tab(name, ds, key)
+    if "Batch" in tabs:
+        with tabs["Batch"]:
+            BV.tab(ds, key)
+    if "Public data" in tabs:
+        with tabs["Public data"]:
+            RV.tab(ds, key)
     with tabs["Literature"]:
         LV.tab(ds, md)
     with tabs["Overview"]:

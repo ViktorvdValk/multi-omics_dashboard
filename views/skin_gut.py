@@ -8,9 +8,11 @@ import skin_plots as P
 import analysis as A
 import loading_notes as LN
 import modalities as R
+from views import _batch as BV
 from views import _cohort as CO
 from views import _common as C
 from views import _literature as LV
+from views import _reference as RV
 
 
 def render(compartment):
@@ -39,10 +41,15 @@ def render(compartment):
     box_levels, box_colors = (po["levels"], P.scale_colors(po["levels"])) if by_ls else (levels, colors)
 
     cohort = CO.tabs_for(ds)                       # Response, Cross-disease, Subtypes (views/_cohort.py)
-    tabs = st.tabs(["Overview", "Composition", "Diversity", "Taxa", "Statistical analysis", "Literature"] + cohort)
+    more = BV.tabs_for(ds) + RV.tabs_for(ds)       # Batch (views/_batch.py), Public data (views/_reference.py)
+    tabs = st.tabs(["Overview", "Composition", "Diversity", "Taxa", "Statistical analysis", "Literature"] + cohort
+                   + more)
     for i, name in enumerate(cohort, start=6):
         with tabs[i]:
             CO.render_tab(name, ds, compartment)
+    for i, name in enumerate(more, start=6 + len(cohort)):
+        with tabs[i]:
+            (BV.tab if name == "Batch" else RV.tab)(ds, compartment)
     with tabs[0]:
         C.overview(md, int((mat > 0).any().sum()), f"{rank.capitalize()}-level taxa")
         LV.summary(ds, md)

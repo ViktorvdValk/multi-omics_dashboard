@@ -1,0 +1,129 @@
+# Public sources of the PUBLIC_REFERENCE folder, read by reference/build_reference.py (run outside myDRE).
+# One [[source]] per cohort: modality (skin_microbiome, gut_microbiome, ceramides, metabolites), recipe (see the
+# header of build_reference.py), where the data are, how its samples map to condition / site / person, and the
+# citation and licence shown on the dashboard. enabled = false: kept as an example, not built.
+#
+# Conditions are written as the dashboard knows them (studies.toml labels: MF, psoriasis, AD, HS, CSU, CLE) or
+# 'healthy'; a condition the dashboard does not know is kept as written (it can still be compared in the
+# similarity heatmap, not pooled with a project disease).
+
+# ------------------------------------------------------------------ skin microbiome
+[[source]]
+cohort = "Zhang 2022 MF skin (GSE186083)"
+modality = "skin_microbiome"
+recipe = "geo_otu_table"
+accession = "GSE186083"
+file = "GSE186083_otu_table.update.txt.gz"
+taxonomy_column = "taxonomy"
+sample_regex = '^0*(?P<person>\d+)(?P<code>[AB])$'
+site_codes = { A = "lesional", B = "non-lesional" }
+condition = "MF"
+platform = "16S rRNA amplicon (SILVA taxonomy)"
+country = "USA"
+citation = "Zhang Y, Seminario-Vidal L, Cohen L, et al. Alterations in the skin microbiota are associated with symptom severity in mycosis fungoides. Front Cell Infect Microbiol 2022;12:850509"
+doi = "10.3389/fcimb.2022.850509"
+licence = "NCBI GEO public data (NCBI places no restrictions on use; cite the authors)"
+url = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE186083"
+notes = "39 MF patients: lesion (A) and matched contralateral normal skin (B); no healthy volunteers"
+
+[[source]]
+cohort = "Licht 2024 MF skin (GSE221149)"
+modality = "skin_microbiome"
+recipe = "geo_metaphlan"
+accession = "GSE221149"
+file = "GSE221149_metaphlan3_allsamples_subsetted_to_species.txt.gz"
+title_regex = 'skin of (?P<person>Pat\d+), Stage: (?P<state>\w+) \((?P<column>sample\d+)\)'
+site_states = { plaque = "lesional", patch = "lesional", nonlesional = "non-lesional" }
+condition = "MF"
+platform = "shotgun metagenomics (MetaPhlAn3)"
+country = "Germany"
+citation = "Licht P, Dominelli N, Kleemann J, et al. The skin microbiome stratifies patients with cutaneous T cell lymphoma and determines event-free survival. NPJ Biofilms Microbiomes 2024;10:74"
+doi = "10.1038/s41522-024-00542-4"
+licence = "NCBI GEO public data (NCBI places no restrictions on use; cite the authors)"
+url = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE221149"
+notes = "20 MF patients (Mainz, Frankfurt): up to two lesions (patch, plaque) and contralateral non-lesional skin; species relative abundances summed to genus"
+
+[[source]]
+enabled = false        # example: run 'build_reference.py --keys mgnify MGYS00000604' and check the mapping first
+cohort = "Kong 2012 AD skin (MGnify MGYS00000604)"
+modality = "skin_microbiome"
+recipe = "mgnify"
+accession = "MGYS00000604"
+download = "Taxonomic assignments SSU"
+condition_key = "host disease status"
+condition_map = { "atopic dermatitis" = "AD", "healthy" = "healthy" }
+site_key = "body site"
+site_map = { }
+site = "lesional"
+platform = "16S rRNA amplicon (MGnify pipeline)"
+country = "USA"
+citation = "Kong HH, Oh J, Deming C, et al. Temporal shifts in the skin microbiome associated with disease flares and treatment in children with atopic dermatitis. Genome Res 2012;22:850-9"
+doi = "10.1101/gr.131029.111"
+licence = "EMBL-EBI MGnify / ENA public data (cite the authors and MGnify)"
+url = "https://www.ebi.ac.uk/metagenomics/studies/MGYS00000604"
+notes = "children with AD (flare, baseline, post-treatment) and healthy controls; the mapping keys are an assumption until checked"
+
+# ------------------------------------------------------------------ gut microbiome
+[[source]]
+cohort = "Du 2023 psoriasis gut (GSE239719)"
+modality = "gut_microbiome"
+recipe = "geo_tar_table"
+accession = "GSE239719"
+file = "GSE239719_abundance.tar.gz"
+member = "abundance/16S-allsample-abundance.all.txt"
+genus_column = "Genus"
+groups = { BT = "psoriasis", H = "healthy" }
+site = "stool"
+platform = "16S rRNA amplicon"
+country = "China"
+citation = "Du X, Yan C, Kong S, et al. Successful secukinumab therapy in plaque psoriasis is associated with altered gut microbiota and related functional changes. Front Microbiol 2023;14:1227309"
+doi = "10.3389/fmicb.2023.1227309"
+licence = "NCBI GEO public data (NCBI places no restrictions on use; cite the authors)"
+url = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE239719"
+notes = "untreated plaque psoriasis (BT) and healthy volunteers (H); patients after secukinumab (AT) left out; the deposited table holds the most abundant species only"
+
+# ------------------------------------------------------------------ metabolites (plasma / serum)
+[[source]]
+cohort = "ST003062 psoriasis plasma (Metabolomics Workbench)"
+modality = "metabolites"
+recipe = "mwtab"
+analysis = "AN005017"
+accession = "ST003062"
+factor = "Disease"
+condition_map = { "healthy control" = "healthy", "psoriasis" = "psoriasis" }
+drop_conditions = ["qc"]
+site = "plasma"
+platform = "HILIC-HRMS, untargeted (arbitrary units)"
+country = "China"
+citation = "Zhang P (PI), Guangzhou University of Chinese Medicine. Identification of plasma metabolites and peptides as diagnostic biomarkers for psoriasis vulgaris through HILIC-HRMS-based metabolomics. Metabolomics Workbench study ST003062"
+doi = ""
+licence = "Metabolomics Workbench public data (cite the study and the Metabolomics Workbench)"
+url = "https://www.metabolomicsworkbench.org/data/DRCCMetadata.php?Mode=Study&StudyID=ST003062"
+notes = "psoriasis, urticaria and healthy volunteers; of the TCA cycle only succinic acid (and aconitic acid) are in the deposit; 'Urticaria' is kept as written (not assumed to be CSU)"
+
+# ------------------------------------------------------------------ ceramides (stratum corneum)
+# No ceramide source could be downloaded and checked automatically yet. Download a per-subject table yourself and
+# describe it with recipe 'table'. Candidates (check the licence of each file):
+#   Boiten W. EO and O ceramides, TEWL in atopic dermatitis stratum corneum. Mendeley Data 2019,
+#     doi 10.17632/n48kv8ssy9.1 (per volunteer, AD and healthy, LC/MS)
+#   Rousel J et al. Lesional psoriasis is associated with alterations in the stratum corneum ceramide profile.
+#     Exp Dermatol 2024;33:e15185, doi 10.1111/exd.15185 (CC BY 4.0; supplementary tables)
+[[source]]
+enabled = false        # example: fill in the file and its columns, then set enabled = true
+cohort = "Boiten 2019 AD ceramides (Mendeley n48kv8ssy9)"
+modality = "ceramides"
+recipe = "table"
+file = "downloads/boiten_2019_ceramides.xlsx"
+sheet = 0
+sample_column = "Volunteer"
+condition_column = "Group"
+condition_map = { "hc" = "healthy", "ad" = "AD" }
+site = "lesional"
+feature_regex = '^(EO|O)'
+platform = "LC/MS, tape strips"
+country = "Netherlands"
+citation = "Boiten W. EO and O ceramides, TEWL in atopic dermatitis stratum corneum. Mendeley Data 2019, V1"
+doi = "10.17632/n48kv8ssy9.1"
+licence = "see the dataset page"
+url = "https://data.mendeley.com/datasets/n48kv8ssy9/1"
+notes = "EO and O (protein-bound) ceramides only; the column names here are placeholders"

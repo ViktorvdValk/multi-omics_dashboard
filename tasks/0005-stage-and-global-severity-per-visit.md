@@ -1,8 +1,8 @@
 # 0005: Stage per visit (never lower), a 0 global severity next to a lesional score; proportions on the drive list; fewer notes; metadata per study
 
 - **Status:** open
-- **Owner:** Claude (code, patches 0034–0037), hermes (apply, run the tests and the real data, report)
-- **Patch:** 0034–0037 (after 0031–0033)
+- **Owner:** Claude (code, patches 0034–0039), hermes (apply, run the tests and the real data, report)
+- **Patch:** 0034–0039 (in main since commit `FIX:Severity_issue`); run together with task 0006
 
 ## Why
 
@@ -31,6 +31,8 @@ value, the 0 is wrong and must be ignored. Until now the stage was one per patie
 ## Done when
 
 - [ ] All tests pass: `hermes\python.cmd -m pytest tests`.
+- [ ] (0039) The 1947 gut samples are at `mid` and `follow-up` (no baseline), and at mid their global severity agrees
+      with the skin samples of `visit2` (counts of gut samples with and without a global severity).
 - [ ] On the real data (drive mode, all studies, all recognised files, Load all), from the loading notes (counts
       only): patients reaching a higher stage; visits with a LOWER stage than an earlier visit (per study), and
       whether those are errors in the metadata; non-lesional rows with an ignored 0 (per study); the number of

@@ -186,6 +186,9 @@ def score_check(datasets: dict, metadata_file) -> pd.DataFrame:
         file = m.reindex(pd.MultiIndex.from_arrays([md["study"].astype(str), meta_sample]))
         for c in ("local_severity", "global_severity"):
             raw = file[c] if c in file else pd.Series(np.nan, index=file.index)
+            src = c.replace("_", " ") + " from"
+            source = (match[src].reindex(md.index).fillna("").astype(str) if src in match
+                      else pd.Series("", index=md.index))
             rows.append(pd.DataFrame({
                 "dataset": ds.label, "study": md["study"].values, "sample": md["sample"].values,
                 "patient": md["patient"].str.split("|").str[-1].values,
@@ -193,7 +196,8 @@ def score_check(datasets: dict, metadata_file) -> pd.DataFrame:
                 "matched by": match["matched by"].reindex(md.index).values, "metadata sample": meta_sample.values,
                 "timepoint (file)": file["timepoint"].values if "timepoint" in file else np.nan,
                 "lesion_status (file)": file["lesion_status"].values if "lesion_status" in file else np.nan,
-                "score": c, "in file": raw.values, "used": pd.to_numeric(md[c], errors="coerce").values}))
+                "score": c, "in file": raw.values, "used": pd.to_numeric(md[c], errors="coerce").values,
+                "used comes from": source.values}))
     tab = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
     if len(tab):
         num = DS.to_number(tab["in file"])
@@ -230,7 +234,9 @@ def _score_check(bundle):
                    f"'used' the value in the plots and tests. Expected differences, not counted: a local severity is "
                    f"only kept for lesional samples; healthy volunteers have global severity 0; a row without its own "
                    f"global severity takes the value of the same patient at the same study and timepoint; a 0 on a "
-                   f"non-lesional row is ignored when the lesional rows of that visit have a score.")
+                   f"non-lesional row is ignored when the lesional rows of that visit have a score. 'used comes from' "
+                   f"names the metadata file(s) the used value was read from: this sample's own row, or the rows of "
+                   f"its visit.")
         only = st.checkbox("Only rows that differ", value=n_diff > 0, key="chk_only")
         c1, c2 = st.columns(2)
         score = c1.radio("Score", ["local_severity", "global_severity"], horizontal=True, key="chk_score")

@@ -51,6 +51,8 @@ META_COLUMNS = ["sample_id", "study", "subject", "group", "site", "lesion_status
                 "global_severity", "stage", "timepoint", "local_severity"]
 META_ALIASES = {"sample_id": ["sample_id", "sampleid", "sample", "sample_name", "sample_nr", "lcab_id"],
                 "sample_source": ["sample_source", "sample_type", "specimen", "specimen_type"],
+                # the sequencing run or measurement plate of a sample (batch.py)
+                "batch": ["batch", "sequencing_batch", "sequencing_run", "run_id", "plate", "plate_id"],
                 "subject": ["subject", "subject_id", "subj_id", "subjid", "patient", "patient_id"],
                 "timepoint": ["timepoint", "time_point", "visit", "sampling_time"],
                 "lesion_status": ["lesion_status", "lesion", "location"],
@@ -435,14 +437,30 @@ def _name_score(data_name: str, meta_name: str) -> float:
     return score
 
 
-def match_metadata(chosen: list, studies: list, ids_of, values_of,
-                   whole_study: bool = True) -> tuple[list, pd.DataFrame, list]:
+def _modified(path) -> float:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
+SAME_COVERAGE = 0.9           # files holding at least 90% as many of a data file's ids as the best: copies of one
+
+
+def match_metadata(chosen: list, studies: list, ids_of, values_of, whole_study: bool = True,
+                   modified=_modified) -> tuple[list, pd.DataFrame, list]:
     """The metadata files to combine for the loaded data files `chosen`. Every data file of the studies loaded (also
-    the files of other modalities that are not loaded) has ONE metadata file: of the newest version of each file,
-    one that holds sample ids of the data file (ids_of / values_of) wins over one that holds none; among those the
-    most similar name wins (study number, skin / gut / blister / plasma, other words of the name), and on a tie the
-    file of the data file's own study folder. Those files of a study are combined, so that what one modality's
-    metadata lacks (a stage, a skin type) comes from another's, matched on patient, site and timepoint.
+    the files of other modalities that are not loaded) has ONE metadata file, chosen among the newest version of
+    each file (`_V2` over `_V1`):
+      1. a file that holds sample ids of the data file (ids_of / values_of) wins over one that holds none;
+      2. of the files holding about as many of its ids as the best one (SAME_COVERAGE: copies or versions of one
+         file, e.g. a corrected file saved under a new name), the most recently modified;
+      3. then the most similar name (study number, skin / gut / blister / plasma, other words of the name);
+      4. then the file of the data file's own study folder, then the most recently modified (a data file whose
+         ids are unknown is matched on its name only).
+    Those files of a study are combined, so that what one modality's metadata lacks (a stage, a skin type) comes
+    from another's, matched on patient, site and timepoint. When more than one file holds a loaded data file's ids,
+    a note says which is used and which are not (Data setup: To check).
     whole_study=False: the metadata files of `chosen` only (intake: the files of one new dataset).
     Returns ([(path, folder study)], table data file -> metadata file, notes)."""
     loaded_ids = {it.get("id") for it in chosen}
@@ -452,30 +470,44 @@ def match_metadata(chosen: list, studies: list, ids_of, values_of,
     meta_paths = newest_versions([str(p) for s in studies for p in s.metadata])
     folder_study = {str(p): s.study for s in studies for p in s.metadata}
     all_meta = [(p, folder_study[p]) for p in meta_paths]
-    used, rows, notes = {}, [], []
+    used, rows, notes, rivals = {}, [], [], []
     for it in list(chosen) + same_study:
         loaded = it.get("id") in loaded_ids
         dname = it.get("file", "")
+        ids = ids_of(it)
+        held = {p: len(ids & values_of(p)) for p, _ in all_meta} if ids else {}
+        top = max(held.values(), default=0)
         scored = []
         for p, st in all_meta:
-            s = _name_score(dname, Path(p).name)
             own = (st == it["study"])
-            scored.append((s + (1.0 if own else 0.0), own, p, st))
-        ids = ids_of(it)
-        # a metadata file that holds none of the file's sample ids never wins over one that holds some of them;
-        # among the files that do (or when the ids are unknown) the most similar name wins
-        holds = {p: bool(ids & values_of(p)) for _, _, p, _ in scored} if ids else {}
-        scored.sort(key=lambda x: (-int(holds.get(x[2], False)), -x[0], -int(x[1])))
-        best = scored[0] if scored else (0.0, False, None, None)
-        if best[2] is None:
+            near = top > 0 and held.get(p, 0) >= SAME_COVERAGE * top
+            date = modified(p)
+            scored.append({"path": p, "study": st, "own": own, "holds": held.get(p, 0) > 0,
+                           "copy_date": date if near else 0.0, "date": date,
+                           "name": _name_score(dname, Path(p).name) + (1.0 if own else 0.0)})
+        scored.sort(key=lambda x: (-int(x["holds"]), -x["copy_date"], -x["name"], -int(x["own"]), -x["date"]))
+        best = scored[0] if scored else None
+        if best is None:
             if loaded:
                 notes.append(f"[metadata] {dname}: no metadata file found for it")
         else:
-            used.setdefault(best[2], best[3])
+            used.setdefault(best["path"], best["study"])
+        others = [x["path"] for x in scored[1:] if x["holds"]] if best is not None and best["holds"] else []
+        if loaded and others:
+            rivals.append((dname, best["path"], others))
         rows.append({"study": it["study"], "data file": dname, "loaded": "yes" if loaded else "",
-                     "metadata file": Path(best[2]).name if best[2] else "none",
-                     "sample ids found": f"{len([1 for i in ids if i in values_of(best[2])])} of {len(ids)}"
-                     if (ids and best[2]) else ("-" if not ids else "0 of " + str(len(ids)))})
+                     "metadata file": Path(best["path"]).name if best else "none",
+                     "sample ids found": f"{held.get(best['path'], 0)} of {len(ids)}"
+                     if (ids and best) else ("-" if not ids else "0 of " + str(len(ids))),
+                     "other files with its ids": ", ".join(Path(p).name for p in others)})
+    for dname, chosen_path, others in rivals:
+        combined = [Path(p).name for p in others if p in used]
+        notes.append(f"[metadata] {dname}: {len(others) + 1} metadata files hold its sample ids; "
+                     f"{Path(chosen_path).name} is used for it (the most recently modified of those holding most of "
+                     f"its ids). Not used for it: {', '.join(Path(p).name for p in others)}"
+                     + (f". Combined anyway for another data file, so a value missing in {Path(chosen_path).name} "
+                        f"can come from {', '.join(combined)}; check that this is not an older copy"
+                        if combined else ""))
     return list(used.items()), pd.DataFrame(rows), notes
 
 
@@ -582,6 +614,8 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
         row = {}
         for c in data_cols:
             vals = [(v, f, o) for v, f, o in zip(g[c], g["_file"], g["_own"]) if v != ""]
+            if c in TRACED:                       # which file(s) the value used comes from (Data setup's check)
+                row[f"_from_{c}"] = ""
             if not vals:
                 row[c] = ""
                 continue
@@ -591,6 +625,8 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
                     distinct.append(v)
             if len(distinct) == 1:
                 row[c] = distinct[0]
+                if c in TRACED:
+                    row[f"_from_{c}"] = ", ".join(dict.fromkeys(f for _, f, _ in vals))
                 continue
             own = [v for v, _, o in vals if o]
             own_distinct = []
@@ -603,6 +639,8 @@ def combine_metadata(files: list) -> tuple[pd.DataFrame, pd.DataFrame, list]:
                 used, rule = "", ("the study's own file disagrees with itself: left missing" if own_distinct
                                   else "no file of the study's own folder has it: left missing")
             row[c] = used
+            if c in TRACED and used != "":
+                row[f"_from_{c}"] = ", ".join(dict.fromkeys(f for v, f, o in vals if o and _same(v, used)))
             flags.append({"kind": "same sample in several rows" if g["_file"].nunique() == 1 else "between files",
                           "study": g["study"].iloc[0], "item": key.split("|", 1)[1], "field": c, "used": used,
                           "values": "; ".join(f"{v} ({f})" for v, f, _ in vals), "files": ", ".join(g["_file"].unique()),
@@ -685,6 +723,7 @@ def _unify_subjects(allrows: pd.DataFrame, notes: list) -> list:
 
 
 LINK = "patient id"                                     # discrepancy kind of a patient id linked across files
+TRACED = ("global_severity", "local_severity")           # values whose source file is kept (_from_<column>)
 
 
 def _patient_level_flags(m: pd.DataFrame) -> list:

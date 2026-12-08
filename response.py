@@ -17,8 +17,13 @@ BASELINE  which features differ at baseline between responders (complete + respo
 CHANGE    which features change differently: per patient the later value minus the baseline value, responders vs
           non-responders, Mann-Whitney U and BH q.
 
-All of it is exploratory: small groups per treatment, no adjustment for treatment (other than choosing one) or
-study. The protocol's own analysis
+STUDIES   with patients of several studies, responders are compared with non-responders of the same study and the
+          per-study tests combined (batch.stratified_mwu: Stouffer, weighted by size; difference = size-weighted mean
+          of the per-study median differences), so that a batch difference between studies cannot pass for one
+          between responders; column 'studies' names the studies that took part.
+
+All of it is exploratory: small groups per treatment, no adjustment for treatment (other than choosing one). The
+protocol's own analysis
 (mixed models for repeated measures) is for the statisticians; this shows where to look.
 """
 from __future__ import annotations
@@ -157,6 +162,17 @@ def _mw(a: pd.Series, b: pd.Series) -> float:
         return np.nan
 
 
+def _compare(a: pd.DataFrame, b: pd.DataFrame, study: pd.Series, f: str) -> dict:
+    """a vs b for one feature, within study when the patients come from several (batch: batch.py)."""
+    import batch as B
+    x, y = a[f].dropna(), b[f].dropna()
+    study = study[~study.index.duplicated()]
+    if study.reindex(pd.Index(x.index).append(pd.Index(y.index))).nunique() > 1:
+        r = B.stratified_mwu(x, study, y, study)
+        return {"difference": r["effect"], "p": r["p"], "studies": r["strata"]}
+    return {"difference": x.median() - y.median(), "p": _mw(x, y), "studies": ""}
+
+
 def _groups(table: pd.DataFrame, disease: str | None):
     t = table if disease is None else table[table["disease"] == disease]
     return (set(t.index[t["response"].isin(RESPONDING)]), set(t.index[t["response"].eq("non-responder")]))
@@ -172,9 +188,10 @@ def baseline_comparison(values: pd.DataFrame, md: pd.DataFrame, table: pd.DataFr
     mask = is_base & md["site"].astype(str).eq(site)
     pp = _per_patient(values, md, mask)
     a, b = pp.loc[pp.index.isin(resp)], pp.loc[pp.index.isin(non)]
+    study = table["study"].astype(str)
     rows = [{"feature": f, "n responders": int(a[f].notna().sum()), "n non-responders": int(b[f].notna().sum()),
              "median responders": a[f].median(), "median non-responders": b[f].median(),
-             "difference": a[f].median() - b[f].median(), "p": _mw(a[f], b[f])} for f in pp.columns]
+             **_compare(a, b, study, f)} for f in pp.columns]
     out = pd.DataFrame(rows)
     if out.empty:
         return out
@@ -194,9 +211,10 @@ def change_comparison(values: pd.DataFrame, md: pd.DataFrame, table: pd.DataFram
     delta = _per_patient(values, md, l_mask) - _per_patient(values, md, b_mask)
     delta = delta.dropna(how="all")
     a, b = delta.loc[delta.index.isin(resp)], delta.loc[delta.index.isin(non)]
+    study = table["study"].astype(str)
     rows = [{"feature": f, "n responders": int(a[f].notna().sum()), "n non-responders": int(b[f].notna().sum()),
              "change responders": a[f].median(), "change non-responders": b[f].median(),
-             "difference": a[f].median() - b[f].median(), "p": _mw(a[f], b[f])} for f in delta.columns]
+             **_compare(a, b, study, f)} for f in delta.columns]
     out = pd.DataFrame(rows)
     if out.empty:
         return out

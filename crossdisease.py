@@ -4,20 +4,22 @@ crossdisease.py -- which features are changed in several diseases (shared) and w
 For every disease of the loaded data: patients' samples at one site (lesional by default, baseline visit) against
 healthy volunteers (their healthy or non-lesional skin; for blood and plasma the same site), one value per person,
 Mann-Whitney U and a Benjamini-Hochberg q per disease. The effect is the difference of the medians on the analysis
-scale (ln for concentrations, the page's transform for shares). Healthy volunteers of the disease's own studies are
-used when there are at least three, else all healthy volunteers (noted).
+scale (ln for concentrations, the page's transform for shares). Patients are compared with the healthy volunteers
+of their OWN study only: another study's volunteers differ in batch (sampling, storage, extraction, run), which
+would look like disease (batch.py). With several studies of one disease the per-study Mann-Whitney tests are
+combined (Stouffer, weighted by size) and the effect is the size-weighted mean of the per-study median
+differences. A study without its own healthy volunteers is left out (noted).
 
 A feature is
     shared     significant in two or more diseases, all in the same direction
     specific   significant in one disease only
     opposite   significant in two or more diseases, in opposite directions
-Exploratory: diseases differ in study, centre, body site and treatment history, which this does not adjust for.
+Exploratory: diseases still differ in study, centre, body site and treatment history: a feature 'specific' to a
+disease of one study can be that study's batch, which only its own volunteers can partly control.
 """
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
-from scipy.stats import mannwhitneyu
 
 import response as RS
 import study_config as SC
@@ -43,46 +45,58 @@ def _baseline(md):
 
 def disease_effects(values: pd.DataFrame, md: pd.DataFrame, site: str = "lesional",
                     baseline_only: bool = True) -> tuple[pd.DataFrame, list]:
-    """Long table: disease, feature, n patients, n healthy, median patients, median healthy, effect, p, q."""
+    """Long table: disease, feature, n patients, n healthy, median patients, median healthy, effect, p, q, studies.
+    Patients are compared with the healthy volunteers of their own study only (batch: batch.py); with several
+    studies of a disease the per-study tests are combined (batch.stratified_mwu). A study without at least
+    MIN_N of its own healthy volunteers at this site is left out, with a note."""
+    import batch as B
     notes = []
     dis, hv = _disease(md), _healthy(md)
     use = _baseline(md) if baseline_only else pd.Series(True, index=md.index)
     sites = md["site"].astype(str)
+    study = md["study"].astype(str)
     h_sites = SKIN_HEALTHY_SITES if site in ("lesional", "non-lesional") else (site,)
+    h_mask = hv & sites.isin(h_sites) & use
     rows = []
     for d in sorted(x for x in dis.dropna().unique()):
         p_mask = dis.eq(d) & sites.eq(site) & use
-        studies = set(md.loc[p_mask, "study"].astype(str))
-        h_mask = hv & sites.isin(h_sites) & use
-        own = h_mask & md["study"].astype(str).isin(studies)
-        if md.loc[own, "patient"].nunique() >= MIN_N:
-            h_mask = own
-        elif md.loc[h_mask, "patient"].nunique() >= MIN_N:
-            notes.append(f"{d}: fewer than {MIN_N} healthy volunteers in its own studies; all healthy volunteers used")
-        p = values.loc[p_mask[p_mask].index].groupby(md.loc[p_mask, "patient"].astype(str).values).mean()
-        h = values.loc[h_mask[h_mask].index].groupby(md.loc[h_mask, "patient"].astype(str).values).mean()
-        if len(p) < MIN_N or len(h) < MIN_N:
-            notes.append(f"{d}: too few patients ({len(p)}) or healthy volunteers ({len(h)}) at this site")
+        own, other = [], []
+        for s in sorted(set(study[p_mask])):
+            n_p = md.loc[p_mask & study.eq(s), "patient"].nunique()
+            n_h = md.loc[h_mask & study.eq(s), "patient"].nunique()
+            (own if n_p >= MIN_N and n_h >= MIN_N else other).append(s)
+        if other:
+            notes.append(f"{d}: study {', '.join(other)} left out: fewer than {MIN_N} of its own patients or healthy "
+                         f"volunteers at this site (not compared with other studies' volunteers: batch). Lesional "
+                         f"against non-lesional skin of the same patients is the comparison without batch there.")
+        if not own:
+            notes.append(f"{d}: no study with at least {MIN_N} of its own patients and healthy volunteers")
             continue
+        pm, hm = p_mask & study.isin(own), h_mask & study.isin(own)
+        key_p = study[pm] + "|" + md.loc[pm, "patient"].astype(str)
+        key_h = study[hm] + "|" + md.loc[hm, "patient"].astype(str)
+        p = values.loc[pm[pm].index].groupby(key_p.values).mean()
+        h = values.loc[hm[hm].index].groupby(key_h.values).mean()
+        sp, sh = pd.Series(p.index.str.split("|").str[0], index=p.index), \
+            pd.Series(h.index.str.split("|").str[0], index=h.index)
         part = []
         for f in values.columns:
             a, b = p[f].dropna(), h[f].dropna()
             if len(a) < MIN_N or len(b) < MIN_N:
                 continue
-            try:
-                pv = float(mannwhitneyu(a, b, alternative="two-sided").pvalue)
-            except ValueError:
-                pv = np.nan
-            part.append({"disease": d, "feature": f, "n patients": len(a), "n healthy": len(b),
+            r = B.stratified_mwu(a, sp, b, sh)
+            if not r["strata"]:
+                continue
+            part.append({"disease": d, "feature": f, "n patients": r["n a"], "n healthy": r["n b"],
                          "median patients": a.median(), "median healthy": b.median(),
-                         "effect": a.median() - b.median(), "p": pv})
+                         "effect": r["effect"], "p": r["p"], "studies": r["strata"]})
         part = pd.DataFrame(part)
         if not part.empty:
             part["q"] = RS.bh(part["p"])
             rows.append(part)
     if not rows:
         return pd.DataFrame(columns=["disease", "feature", "n patients", "n healthy", "median patients",
-                                     "median healthy", "effect", "p", "q"]), notes
+                                     "median healthy", "effect", "p", "studies", "q"]), notes
     return pd.concat(rows, ignore_index=True), notes
 
 

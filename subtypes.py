@@ -12,8 +12,9 @@ CLUSTERS  k-means (k-means++ starts, 20 runs, the run with the lowest within-clu
           says how well separated the groups are (above 0.25: some structure; above 0.5: clear). The best k is
           chosen among the solutions whose smallest cluster has at least 3 patients: one or two patients are no
           subtype.
-WHAT THEY ARE  per cluster the features most above / below the mean, and how clusters relate to disease, global
-          severity, treatment and response (Kruskal-Wallis or chi-square). Exploratory: clusters always exist; whether they mean
+WHAT THEY ARE  per cluster the features most above / below the mean, and how clusters relate to study, disease,
+          global severity, treatment and response (Kruskal-Wallis or chi-square). Clusters that follow the study
+          can be batch: then centre within study (within_study=True) and see whether they remain. Exploratory: clusters always exist; whether they mean
           something has to be shown in another cohort (as for the atopic dermatitis serum clusters in the literature).
 """
 from __future__ import annotations
@@ -35,9 +36,11 @@ N_INIT = 20
 
 
 def patient_profiles(values: pd.DataFrame, md: pd.DataFrame, site: str = "lesional", timepoint: str = "baseline",
-                     disease: str | None = None, scale: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+                     disease: str | None = None, scale: bool = False,
+                     within_study: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(patients x the most variable features, centred (scale=True: z-scored); patient info: study, disease,
-    global severity, treatment)."""
+    global severity, treatment). within_study: every feature centred on its median within each study first, so
+    that clusters cannot be the studies (batch); it also removes real differences between the studies' patients."""
     mask = md["site"].astype(str).eq(site)
     if timepoint:
         mask &= md["timepoint"].astype(object).where(md["timepoint"].notna(), "").astype(str).eq(timepoint)
@@ -49,6 +52,9 @@ def patient_profiles(values: pd.DataFrame, md: pd.DataFrame, site: str = "lesion
     v = values.loc[sel.index].groupby(sel["patient"].astype(str).values).mean()
     v = v.loc[:, v.notna().mean() >= MIN_PRESENT]
     v = v.fillna(v.median())
+    if within_study:
+        import batch as B
+        v = B.centre_within(v, sel.groupby(sel["patient"].astype(str))["study"].first().astype(str).reindex(v.index))
     sd = v.std(ddof=0).replace(0, np.nan).dropna()
     if scale:
         z = (v[sd.index] - v[sd.index].mean()) / sd
@@ -143,7 +149,8 @@ def cluster_features(z: pd.DataFrame, labels: pd.Series, top: int = 8) -> pd.Dat
 
 
 def associations(labels: pd.Series, info: pd.DataFrame, response: pd.Series | None = None) -> pd.DataFrame:
-    """How the clusters relate to disease, global severity, treatment and response."""
+    """How the clusters relate to study (batch: clusters that are the studies are no subtypes), disease, global
+    severity, treatment and response."""
     rows = []
     sev = info["global severity"].reindex(labels.index)
     groups = [sev[labels == c].dropna() for c in sorted(labels.unique())]
@@ -155,7 +162,8 @@ def associations(labels: pd.Series, info: pd.DataFrame, response: pd.Series | No
         rows.append({"variable": "global severity", "test": "Kruskal-Wallis", "p": p,
                      "summary": "; ".join(f"cluster {c}: median {g.median():.1f}" for c, g in
                                           zip(sorted(labels.unique()), groups) if len(g))})
-    for name, var in (("disease", info["disease"].reindex(labels.index)),
+    for name, var in (("study", info["study"].astype(str).reindex(labels.index) if "study" in info else None),
+                      ("disease", info["disease"].reindex(labels.index)),
                       ("treatment", info["treatment"].reindex(labels.index) if "treatment" in info else None),
                       ("response", None if response is None else response.reindex(labels.index))):
         if var is None:

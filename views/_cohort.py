@@ -16,7 +16,8 @@ import subtypes as ST
 from views import _common as C
 
 NOTE = ("Uses every sample of this dataset (all visits and groups); the sidebar filters do not apply. Exploratory: "
-        "p and q values are descriptive, for small groups, without adjustment for treatment or study.")
+        "p and q values are descriptive, for small groups. Groups are compared within a study and the studies "
+        "combined, so that a difference between studies (batch) does not pass for one between groups.")
 
 
 def _pool(ds, key: str) -> tuple[pd.DataFrame, str]:
@@ -147,8 +148,13 @@ def subtypes_tab(ds, key: str):
     visit = c3.selectbox("Visit", visits or ["baseline"], key=f"{key}_st_visit")
     k = c4.selectbox("Clusters", ["best silhouette", 2, 3, 4, 5, 6], key=f"{key}_st_k")
     values, pool = _pool(ds, f"{key}_st")
+    several = md.loc[md["group"].astype(str).str.lower().ne("healthy"), "study"].nunique() > 1
+    within = st.checkbox("Centre within study", value=False, key=f"{key}_st_within", disabled=not several,
+                         help="Every variable minus its median within each study before clustering: clusters can "
+                              "then not be the studies (batch), but real differences between the studies' "
+                              "patients (another disease, other severity) are removed too.")
     z, info = ST.patient_profiles(values, md, site, visit, None if disease == "all diseases" else disease,
-                                  scale=pool == "Summary indices")
+                                  scale=pool == "Summary indices", within_study=within and several)
     if len(z) < 6 or z.shape[1] < 2:
         st.info("At least six patients with a profile at this site and visit are needed.")
         return
@@ -170,7 +176,12 @@ def subtypes_tab(ds, key: str):
     C.plot(fig, key=f"{key}_st_pca")
     C.table(ST.cluster_features(z, labels))
     resp = RS.classify(md)
-    C.table(_fmt(ST.associations(labels, info, resp["response"] if not resp.empty else None)))
+    assoc = ST.associations(labels, info, resp["response"] if not resp.empty else None)
+    C.table(_fmt(assoc))
+    by_study = assoc[assoc["variable"].eq("study")]
+    if not by_study.empty and by_study["p"].iloc[0] < 0.05 and not (within and several):
+        st.warning("The clusters follow the study (p < 0.05): they can be batch. Tick 'Centre within study' and "
+                   "see whether they remain.")
 
 
 def tabs_for(ds) -> list:

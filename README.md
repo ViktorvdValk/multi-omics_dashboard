@@ -51,11 +51,15 @@ CHDR1806_SKINERGY_PSORIASIS/
 - **Metadata of the loaded studies.** Every data file has its own metadata file. When you click Load, one
   metadata file is picked for **every data file of the studies loaded**, also for the modalities that are not
   loaded: of the newest version of each file (`_V2` over `_V1`, same name otherwise), a file that holds sample
-  ids of the data file wins over one that holds none; among those, the most similar name (study number,
-  skin / gut / blister / plasma) wins. These files are combined per study, so that what one modality's metadata
+  ids of the data file wins over one that holds none; of the files that hold about as many of its ids (copies,
+  e.g. a corrected file saved under a new name), the most recently modified; then the most similar name (study
+  number, skin / gut / blister / plasma). When more than one file holds a loaded data file's ids, "To check after
+  loading" says which is used and which not. These files are combined per study, so that what one modality's metadata
   lacks (a stage, a skin type, a global severity) comes from another's, matched on patient, site and timepoint:
   loading only the energy files still gives their samples the group, stage and scores of the skin metadata.
-  Data setup > "Metadata files" shows the file picked per data file and how many of its sample ids it holds.
+  Data setup > "Metadata files" shows the file picked per data file, how many of its sample ids it holds and which
+  other files hold them; "Check every sample against the metadata file" names, for every sample, the file its
+  local and global severity were read from (its own row, or the rows of its visit).
   No other metadata (reference table, mapping table) is looked for. The combined table is kept in memory only
   (downloadable as CSV on Data setup; no file is written). Visit codes found only in the metadata of a modality
   that is not loaded are proposed per metadata file, so they are not mixed with another file's codes. Rows are combined on `study + sample_id` (`LCAB_ID` also
@@ -209,6 +213,18 @@ number is used as written; it must mean the same thing for every ceramide in the
   features at baseline and their change, Mann-Whitney U with Benjamini-Hochberg q);
   each disease against healthy volunteers and which features are shared, specific or opposite between diseases;
   clusters of patients (k-means on principal components) and how they relate to disease, severity and response.
+- **Batch tab** (single-modality pages with more than one study, or a sequencing-run / plate column): whether a
+  factor is confounded with the study or run (Cramér's V), how much the study explains among healthy volunteers
+  and among all samples (PERMANOVA R²), the distance of persons in two studies, the features that differ most
+  between the studies' volunteers, and an ordination as measured, centred on each study's own controls, or
+  ComBat (pictures only, and only where every study holds every group). The rules the dashboard follows for batch
+  are listed on the page **Batch & public data**.
+- **Public data tab** (skin and gut microbiome, ceramides, metabolites): the project's studies positioned in open
+  research data from `Z:\PUBLIC_REFERENCE\` (built outside myDRE, see `reference/README.md`). Only differences within
+  a cohort are compared (patients against their own controls, lesional against non-lesional skin of the same
+  persons): effect per cohort with 95% CI and the public cohorts pooled (forest plot), whether the project's
+  effects are as in public data, percentiles of each cohort's own controls, similarity of effect profiles, and an
+  ordination before and after centring on each cohort's controls. The demo data has a synthetic reference.
 - **SKINERGY drafts** (`docs/skinergy.md`): pages for transcriptomics, proteomics, lipidomics, plasma metabolomics,
   MALDI-MSI and spatial cell-type tables appear when such data is loaded. Their loaders are drafts, tested on the
   synthetic drive of `make_demo_skinergy.py` only.
@@ -273,6 +289,10 @@ signatures.py        gene / protein signature scores (type 2, IL-17, interferon,
 response.py          response per patient (studies.toml rules); responders vs non-responders
 crossdisease.py      each disease vs healthy volunteers; shared, specific and opposite features
 subtypes.py          clusters of patients (candidate endotypes)
+batch.py             batch effects: confounding, study effect, bridges, stratified tests, ComBat (pictures only)
+reference.py         the public reference: reading, harmonising, positioning within cohorts
+reference/           build_reference.py and sources.toml: build PUBLIC_REFERENCE outside myDRE (see its README)
+make_demo_reference.py synthetic public reference for the demo and the tests
 literature.py        published findings per modality and disease, and the descriptive check against the data
 literature/          overview.md, skinergy.md (literature overviews), findings.csv, references.csv (see literature/README.md)
 overview.py          Data setup overview: study cards, patients per study / group / modality, modality overlap
@@ -322,4 +342,8 @@ tests/               tests on synthetic data: hermes\python.cmd -m pytest tests
 - All p-values are permutation p-values; q-values are Benjamini-Hochberg unless changed in the sidebar.
 - Subset explorer: the p-values under the two-variable plot (Spearman, Mann-Whitney, Kruskal-Wallis)
   treat every sample as independent. They are a rough guide when a patient contributes several samples.
+- Batch: groups are compared within a study, never across studies. Patients against healthy volunteers uses the
+  volunteers of the patients' own study only (literature check, cross-disease, severity factor); a study without
+  them (2230) is compared through lesional against non-lesional skin of the same patients. Responders and severity
+  correlations are computed per study and combined (Stouffer, weighted by size). See `batch.py`.
 - Results are exploratory. Tested on synthetic data only.

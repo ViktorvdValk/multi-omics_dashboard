@@ -47,6 +47,8 @@ metabolism, ceramides and more modalities. It runs inside a myDRE workspace with
   block) and files no modality recognises (with a dataset card draft, `intake\<name>\card.toml`). Complete the
   card (see `intake/README.md` and `tasks/TEMPLATE.new-dataset.md`); you may create a card and update it when the
   data changes. It must pass `hermes\python.cmd cards.py check <card>`: no ids, dates, file names or measured values.
+- `PUBLIC_REFERENCE` on the drive holds public data only and is built outside myDRE (`reference/README.md`); do not
+  run `reference/build_reference.py` inside myDRE, and never put project data in that folder.
 - A FAIR (ISA-Tab) copy only of a NEW dataset and only when the maintainer asks: `intake/FAIR.md`
   (`hermes\python.cmd fair_isa.py ...`). It goes to `output\<user>\isa\<name>\`, never into the repository or
   the data folders; never convert existing data.
