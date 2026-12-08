@@ -193,6 +193,13 @@ so in the old one.
   X2 / LE2, a `lesion_number` column). Without a code the lesions keep sharing the rank. *Why:* maintainer's rule;
   equal whole-number scores are common, and they were averaged.
 
+## 2026-12-08: healthy volunteers' skin without a lesion code
+
+- **A healthy volunteer's skin sample whose lesion_site is not a known code is healthy skin** (1947 writes 'HS'; the
+  swab label is read first when it has a known code). 'HS' is never read as healthy skin for a patient: it is also
+  hidradenitis suppurativa. A patient's skin row without a lesion status is still left out, with a note. *Why:* the
+  1947 healthy volunteers were dropped; a healthy volunteer has no lesion to place.
+
 ## 2026-12-08: overlap and added value of two modalities
 
 - **Ridge, with the penalty chosen by cross-validation inside the training patients** (the smallest error, not the

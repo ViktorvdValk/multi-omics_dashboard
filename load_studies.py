@@ -594,6 +594,13 @@ def standardize_study_metadata(
     # with a note, instead of stopping the whole study
     pre_notes = []
     no_status = compartment.eq("skin") & rows["lesion_status"].fillna("").astype(str).str.strip().eq("")
+    # a healthy volunteer's skin row without a lesion status is healthy skin (there is no lesion to place)
+    healthy_row = rows["group"].fillna("").astype(str).str.strip().str.lower().isin(E.HEALTHY_LABELS)
+    if (no_status & healthy_row).any():
+        rows.loc[no_status & healthy_row, "lesion_status"] = "healthy"
+        pre_notes.append(f"[{study}] {int((no_status & healthy_row).sum())} skin row(s) of healthy volunteers without "
+                         f"a lesion_status: read as healthy skin")
+        no_status = no_status & ~healthy_row
     if no_status.any():
         pre_notes.append(f"[{study}] {int(no_status.sum())} skin row(s) of the metadata have no lesion_status and are "
                          f"not used, e.g. {rows.loc[no_status, 'sample_id'].astype(str).tolist()[:6]}")

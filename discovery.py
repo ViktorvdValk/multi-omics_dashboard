@@ -283,6 +283,7 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
     rows = []
     other_study = []                       # observation units with only another study's patient number
     bridged = collections.Counter()
+    healthy_skin = collections.Counter()   # lesion_site codes of healthy volunteers' skin read as healthy skin
     for r in it:
         raw = r[col[need]]
         if raw is None or not str(raw).strip():
@@ -327,6 +328,15 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
         diag = get("diagnosis")
         lt = get("lesion_type")
         group, stage = _derive_group_stage(study, diag, lt)
+        if site == "skin" and not lesion_status:
+            # the swab label can say what lesion_site does not
+            swab = next((get(c).lower() for c in ("swab_label", "swablabel", "swap_label", "swaplabel") if get(c)), "")
+            lesion_status = _LESION_STATUS.get(swab, _LESION_STATUS.get(swab.split(" ")[0], "")) if swab else ""
+        if site == "skin" and not lesion_status and group == "healthy":
+            # a healthy volunteer's skin swab is healthy skin, whatever its lesion_site code (1947 writes 'HS';
+            # 'HS' is read as healthy skin for a healthy volunteer only: it is also hidradenitis suppurativa)
+            lesion_status = "healthy"
+            healthy_skin[les or "(empty)"] += 1
         # local severity is a skin-lesion attribute: keep it only for skin / blister rows; a faecal or plasma
         # sample has no lesion, so its value (often a spurious 0 in the book) is dropped -> NaN downstream.
         local_sev = get("local_severity") if site in ("skin", "blister") else ""
@@ -353,6 +363,10 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
         ex = df.loc[df["_bridged"] == "unrecognised", "raw_id"].tolist()[:5]
         notes.append(f"[metadata] {p.name}: {unrec} sample id(s) are not a DS##NBD## id and the row has no "
                      f"sequencing_id (e.g. {ex}); they will only match on patient + site + timepoint")
+    if healthy_skin:
+        codes = ", ".join(f"'{k}' ({v})" for k, v in healthy_skin.most_common())
+        notes.append(f"[metadata] {p.name}: {sum(healthy_skin.values())} skin sample(s) of healthy volunteers read as "
+                     f"healthy skin (lesion_site {codes})")
     if other_study:
         notes.append(f"[metadata] {p.name}: {len(other_study)} row(s) have only another study's patient number in "
                      f"observation_unit_identifier (e.g. {other_study[:3]}); in study {study} that number can be a "
