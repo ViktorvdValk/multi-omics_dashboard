@@ -4,6 +4,19 @@ Choices made on purpose, newest first, each with the reason. Agents: do not undo
 seems to need that, stop and ask the maintainer. To change a decision, add a new entry that replaces it, and say
 so in the old one.
 
+## 2026-12-10: ceramide tables with one column per sample (task 0009)
+
+- **A ceramide x sample table (ceramides as rows, one column per sample) takes subject, visit and lesion status
+  from the metadata file, matched by sample id** (the column name against the metadata's sample identifier, case
+  and separators ignored when that is unique). A `subject` row in the table is not used. *Why:* that row holds the
+  file's own short numbers, which are not the metadata's patients; the sample id is the link that holds in all
+  three studies, as for the skin and gut microbiome. A sample column without a metadata row is left out with a
+  note (count), never given a guessed subject. Long tables and tables with ceramides as columns and a subject
+  column load as before; the timepoint of those still comes from their own column.
+- **A tape strip is a skin sample of the metadata** (sample_source 'tape strip'), like a swab. *Why:* its local
+  severity had been dropped (kept only for skin and blister rows), and a healthy volunteer's tape strip coded
+  'HS' had no lesion status (2026-12-08 rule for healthy skin).
+
 ## 2026-12-07: where a global severity comes from
 
 - **Every used local and global severity names its metadata file** (Data setup > Check every sample: "used comes

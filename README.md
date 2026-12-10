@@ -96,7 +96,7 @@ Default paths can be set in `views/data_setup.py` (`DEFAULTS`) or with the envir
 |---|---|
 | Metadata (all modalities) | Drive: one metadata file per data file of the loaded studies (newest version, in the `metadata/` folders), combined per study (see above). Manual: ONE metadata file, `meta_data_all_complete.csv` (blank: the one in the sequencing folder); an uploaded file is deleted again after loading |
 | Skin and gut microbiome | Drive: Biotaviz Excel / text files. Manual: filtered Emu tables plus `meta_data_all3_new.csv` |
-| Ceramides | Long table (`study, subject, occ, location, ceramide, value`) or wide (one column per ceramide) |
+| Ceramides | Long table (`study, subject, occ, location, ceramide, value`), wide (one column per ceramide), or one row per ceramide and one column per sample (subject, visit and site from the metadata file, by sample id) |
 | Energy metabolism (1806) | Blister fluid and plasma: `LCAB_ID, Subj_ID, Sampling_time, Succinate, Fumarate, Malate, Isocitrate`. Drive: the site from the metadata `sample source` (by `LCAB_ID`). Manual: the blister file has `Site` (lesional / non-lesional) |
 
 Text files may be tab-, semicolon- or comma-separated, with decimal commas or points; Excel also works.

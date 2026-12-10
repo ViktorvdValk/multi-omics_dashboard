@@ -22,6 +22,9 @@ import pandas as pd
 
 import datasets as DS
 import modalities as R
+import skin_engine as E
+
+E_HEALTHY = E.HEALTHY_LABELS
 
 FEATURE_ALIASES = ("ceramide", "ceramides", "lipid", "lipid_species", "species", "analyte", "compound",
                    "feature", "variable", "parameter")
@@ -86,12 +89,100 @@ def summary_indices(mat: pd.DataFrame, info: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def ceramide_dataset(raw) -> DS.Dataset:
+def _norm(x) -> str:
+    return re.sub(r"[\s\-]+", "_", str(x).strip().lower())
+
+
+# first-column labels of a ceramide x sample table that are not ceramides (a 'subject' row and the like)
+LABEL_ROWS = ({a for v in DS.COLUMN_ALIASES.values() for a in v} | set(DS.METADATA_COLUMNS) | set(DS.ID_COLUMNS)
+              | {"patient_nr", "subject_nr", "visit_nr", "sample_name"})
+
+
+def by_sample(df: pd.DataFrame) -> bool:
+    """True for a ceramide x sample table: the first column holds the ceramide names (at least three read as
+    ceramides), every other column is one sample, and there is no subject or value column."""
+    cols = {_norm(c) for c in df.columns}
+    if cols & (set(DS.COLUMN_ALIASES["subject"]) | set(DS.COLUMN_ALIASES["value"])) or df.shape[1] < 2:
+        return False
+    first = df.iloc[:, 0].astype(str)
+    return sum(parse_ceramide(v)["cer_class"] != "unknown" for v in first) >= 3
+
+
+def samples_from_metadata(df: pd.DataFrame, study: str, meta_df, label: str = "") -> tuple[pd.DataFrame, list]:
+    """A ceramide x sample table as one row per sample (sample_id, study, subject, timepoint, site + one column per
+    ceramide). Subject, visit and lesion status come from the metadata file, matched by sample id (the column name
+    against the metadata's sample identifier); a subject row in the table is not used. Samples without a metadata
+    row, or without a subject there, are left out with a note."""
+    name = f"[ceramides] {label}: " if label else "[ceramides] "
+    if meta_df is None or len(meta_df) == 0:
+        raise ValueError(f"{name}the table has one column per sample and no subject column; its samples are matched "
+                         f"to the metadata file by sample id, but no metadata file was read")
+    notes = []
+    first = df.iloc[:, 0].astype(str).str.strip()
+    is_label = first.map(lambda v: _norm(v) in LABEL_ROWS) | first.eq("") | first.str.lower().isin(["nan", "none"])
+    labels = sorted(set(first[is_label & first.ne("")]) - {"nan", "None"})
+    if labels:
+        notes.append(f"{name}row(s) not read as ceramides: {labels} (subject, visit and site come from the "
+                     f"metadata file, by sample id)")
+    feats = df[~is_label.values]
+    samples = [c for c in df.columns[1:] if str(c).strip() and not str(c).lower().startswith("unnamed")]
+    mat = feats.set_index(feats.columns[0])[samples].T                    # samples x ceramides
+    m = meta_df[meta_df["study"].astype(str).map(DS.norm_study).eq(DS.norm_study(study))] if study else meta_df
+    key = lambda v: str(v).strip().upper()
+    loose = lambda v: re.sub(r"[^A-Z0-9]", "", key(v))          # 'S01-d14' and 'S01_D14' are one id
+    lookup, lookup_loose = {}, {}
+    for col in ("raw_id", "sample_id"):
+        if col in m:
+            for idx, v in m[col].items():
+                if key(v) and key(v) not in ("NAN", "NONE"):
+                    lookup.setdefault(key(v), idx)
+                    lookup_loose.setdefault(loose(v), set()).add(idx)
+    rows, missing, no_subject, no_site = [], [], [], []
+    for s in mat.index:
+        hits = lookup_loose.get(loose(s), set()) if loose(s) else set()
+        i = lookup.get(key(s), next(iter(hits)) if len(hits) == 1 else None)   # a loose match only if unique
+        if i is None:
+            missing.append(str(s))
+            continue
+        r = m.loc[i]
+        get = lambda c: "" if c not in r or pd.isna(r[c]) else str(r[c]).strip()
+        subject = get("subject")
+        if not subject:
+            no_subject.append(str(s))
+            continue
+        status = get("lesion_status").lower()
+        if not status and get("group").lower() in E_HEALTHY:
+            status = "healthy"                       # a healthy volunteer's skin is healthy skin
+        if not status:
+            no_site.append(str(s))
+            continue
+        if status == "lesional" and get("lesion_number") not in ("", "1"):
+            status = f"l{get('lesion_number')}"      # lesion 2 of the visit (tidy_table: a second lesion)
+        rows.append({"_col": s, "sample_id": get("sample_id") or str(s).strip().upper(), "study": DS.norm_study(study),
+                     "subject": subject, "timepoint": get("timepoint"), "site": status})
+    for what, ids in (("are not in the metadata file", missing), ("have no subject in the metadata file", no_subject),
+                      ("have no lesion status in the metadata file", no_site)):
+        if ids:
+            notes.append(f"{name}{len(ids)} sample(s) {what} and are left out, e.g. {ids[:3]}")
+    if not rows:
+        raise ValueError(f"{name}none of the {len(mat)} sample columns was found in the metadata file (by sample id)")
+    info = pd.DataFrame(rows)
+    out = pd.concat([info.drop(columns="_col").reset_index(drop=True),
+                     mat.loc[info["_col"]].reset_index(drop=True)], axis=1)
+    return out, notes
+
+
+def ceramide_dataset(raw, meta_df=None) -> DS.Dataset:
     """raw: one table, or a list of (table, study of its folder, file name) -- several files are combined; a
-    table without a study column gets the study of its folder."""
+    table without a study column gets the study of its folder. A ceramide x sample table (ceramides as rows, one
+    column per sample) takes its samples' subject, visit and site from meta_df (the combined metadata), matched by
+    sample id."""
     tables = raw if isinstance(raw, list) else [(raw, None, "")]
     parts, notes = [], []
     for df, study, label in tables:
+        if by_sample(df):
+            df, n = samples_from_metadata(df, study, meta_df, label)
+            notes += n
         t, n = DS.tidy_table(df, FEATURE_ALIASES, "ceramides", default_study=study)
         parts.append(t)
         notes += [x.replace("[ceramides]", f"[ceramides] {label}:") if label and len(tables) > 1 else x for x in n]

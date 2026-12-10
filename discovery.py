@@ -306,7 +306,7 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
             site = "blister"
         elif re.search(r"plasma|serum|blood", src):
             site = "plasma"
-        elif re.search(r"skin|swab|nostril|nasal|lesion", src):
+        elif re.search(r"skin|swab|nostril|nasal|lesion|tape", src):    # a tape strip (ceramides) is skin too
             site = "skin"
         else:
             site = ""

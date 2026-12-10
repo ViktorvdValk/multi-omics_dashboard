@@ -1,4 +1,6 @@
-"""Lipidomics (ceramides): a long table with a ceramide column, or a wide one with ceramide names as columns."""
+"""Lipidomics (ceramides): a long table with a ceramide column, a wide one with ceramide names as columns, or a
+ceramide x sample table (ceramides as rows, one column per sample; subject, visit and site from the metadata file,
+matched by sample id)."""
 from __future__ import annotations
 
 import re
@@ -18,7 +20,7 @@ def recognise(head) -> str:
 def load(items, ctx) -> Loaded:
     out = Loaded()
     out.datasets["ceramides"] = CL.ceramide_dataset(
-        [(ctx.read_full(it["path"], it["sheet"]), it["study"], it["file"]) for it in items])
+        [(ctx.read_full(it["path"], it["sheet"]), it["study"], it["file"]) for it in items], ctx.meta_df)
     out.status[MODALITY.views[0].label] = f"loaded from {len(items)} file(s)"
     return out
 
