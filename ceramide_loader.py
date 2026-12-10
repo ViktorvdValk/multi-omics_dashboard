@@ -111,7 +111,7 @@ def by_sample(df: pd.DataFrame) -> bool:
 def samples_from_metadata(df: pd.DataFrame, study: str, meta_df, label: str = "") -> tuple[pd.DataFrame, list]:
     """A ceramide x sample table as one row per sample (sample_id, study, subject, timepoint, site + one column per
     ceramide). Subject, visit and lesion status come from the metadata file, matched by sample id (the column name
-    against the metadata's sample identifier); a subject row in the table is not used. Samples without a metadata
+    against the metadata's sample identifier, else its sample name); a subject row in the table is not used. Samples without a metadata
     row, or without a subject there, are left out with a note."""
     name = f"[ceramides] {label}: " if label else "[ceramides] "
     if meta_df is None or len(meta_df) == 0:
@@ -131,7 +131,7 @@ def samples_from_metadata(df: pd.DataFrame, study: str, meta_df, label: str = ""
     key = lambda v: str(v).strip().upper()
     loose = lambda v: re.sub(r"[^A-Z0-9]", "", key(v))          # 'S01-d14' and 'S01_D14' are one id
     lookup, lookup_loose = {}, {}
-    for col in ("raw_id", "sample_id"):
+    for col in ("raw_id", "sample_id", "sample_name"):      # NGID: sample identifier, bridged id, sample name
         if col in m:
             for idx, v in m[col].items():
                 if key(v) and key(v) not in ("NAN", "NONE"):

@@ -31,8 +31,8 @@ metadata files inside myDRE when it is needed (see `docs/decisions.md`), never w
 | Skin microbiome | Biotaviz file per study (manual mode: filtered Emu TSVs) | metadata `timepoint` | local (per site, per lesion) | sample columns = sequencing ids (`DS##NBD##`) |
 | Gut microbiome | Biotaviz file (1806, 1947) | metadata `timepoint` | systemic | stool samples |
 | Energy metabolism | two files, blister fluid and plasma (1806) | `Sampling_time` | blister: local (lesional / non-lesional); plasma: systemic | mass spectrometry of succinate, fumarate, malate, isocitrate; columns `LCAB_ID`, `Subj_ID`, `Sampling_time`; only the names in `energy_loader.METABOLITES` are features |
-| Ceramides | one long table, all three studies | `timepoint_code` | local (skin) | class + chain length from the name (`NS_C34`, `Cer[NS]`, `Cer(d18:1/24:0)` ...) |
-| Metadata | one metadata file per data file | `timepoint` | per sample | NGID sheets (`Sample - NGID`): `sample_identifier`, `sequencing_id`, `observation_unit_identifier`, `sample_source` |
+| Ceramides | real data: one row per ceramide, one column per sample (the demo: one long table; one column per ceramide also loads) | metadata `visit` (one column per sample); `timepoint_code` (long table) | local (skin, tape strips) | class + chain length from the name (`NS_C34`, `Cer[NS]`, `Cer(d18:1/24:0)` ...); the sample columns are matched to the metadata by sample id (sample identifier, else sample name); a `subject` row is not used |
+| Metadata | one metadata file per data file | `timepoint` / `visit` | per sample | NGID sheets (`Sample - NGID`): `sample identifier`, `sample name`, `sequencing id`, `observation unit identifier`, `sample source`, `visit`, `lesion site`, `diagnosis`, global / local severity; the ceramide metadata also has clinical columns (TEWL, response, ratios) and a `subject` column |
 
 - Zero concentrations mean "not detected": left out, not imputed by default (imputation is an option).
 - Lesional, non-lesional and nostril skin are separate levels and are never averaged.
@@ -87,7 +87,7 @@ patients have a sample at both `111` and `112`, and in the 1947 ceramide file pa
 - **A patient is study + number.** Numbers overlap between studies: number 27 in 2230 and number 27 in 1947 can be
   two different people. Numbers are never compared across studies.
 - **Prefixes** (`id_prefixes` in `studies.toml`): 2230 = `2230` / `1393`; 1947 = `1947` / `1394`;
-  1806 = `1806` / `CMD00304`.
+  1806 = `1806` / `CMD00304`. The observation unit identifier is `<study>_<patient number>`; for 1806 it starts with the CMD number (`CMD00304_<patient number>`), not the study number (maintainer, 10 December 2026). The dashboard reads the patient number after either prefix.
 - **A person in 2230 and 1947** has a number in each, written as `1393_<2230 number>_1394_<1947 number>` (made-up
   example: `1393_901_1394_902`). Each study uses its own number; the two study patients are linked as one person,
   and tests that pool studies move that person's samples together.

@@ -96,6 +96,15 @@ def _files(folder: Path, depth=MAX_DEPTH):
     return out
 
 
+_BACKUP = re.compile(r"back[\s_\-]?up", re.IGNORECASE)
+
+
+def is_backup(name: str) -> bool:
+    """A file named as a backup copy ('..._backup_...'): never a metadata file to use, even when it is the most
+    recently modified of the files holding a data file's ids (match_metadata)."""
+    return bool(_BACKUP.search(Path(str(name)).stem))
+
+
 def scan(drive: str) -> tuple[list, list]:
     """Study folders on the drive with their metadata and data files. Returns (studies, notes)."""
     root = Path(str(drive).strip().strip('"') or DEFAULT_DRIVE)
@@ -117,7 +126,12 @@ def scan(drive: str) -> tuple[list, list]:
         if meta is None:
             st.notes.append(f"{folder.name}: no 'metadata' folder")
         else:
-            st.metadata = _files(meta)
+            files = _files(meta)
+            st.metadata = [f for f in files if not is_backup(f.name)]
+            skipped = [f.name for f in files if is_backup(f.name)]
+            if skipped:
+                st.notes.append(f"[metadata] {folder.name}: {len(skipped)} metadata file(s) with 'backup' in the name "
+                                f"are not used: {', '.join(skipped)}")
         if proc is None:
             st.notes.append(f"{folder.name}: no 'processed' folder")
         else:
@@ -321,6 +335,8 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
         elif ou:
             nums = re.findall(r"\d+", ou)
             subject = nums[-1] if nums else ou
+        elif get("subject"):                     # no observation unit: the sheet's own subject column
+            subject = DS.study_numbers(get("subject")).get(study, get("subject"))
         les = get("lesion_site").lower()
         lesion_status = _LESION_STATUS.get(les, _LESION_STATUS.get(les.split(" ")[0], ""))
         nr = re.match(r"^(?:l|le|x)(\d+)$", les)                 # L1 / L2: the lesion number (L1 = most severe
@@ -341,7 +357,8 @@ def read_ngid_metadata(path: str, study: str) -> tuple[pd.DataFrame, list]:
         # sample has no lesion, so its value (often a spurious 0 in the book) is dropped -> NaN downstream.
         local_sev = get("local_severity") if site in ("skin", "blister") else ""
         rows.append({
-            "sample_id": ds, "raw_id": str(raw).strip(), "study": study, "subject": subject,
+            "sample_id": ds, "raw_id": str(raw).strip(), "sample_name": get("sample_name"), "study": study,
+            "subject": subject,
             "observation_unit": ou,                  # kept: it links a patient in two studies (datasets._link_persons)
             "site": site, "sample_source": get("sample_source"), "lesion_status": lesion_status,
             "lesion_number": lesion_nr,

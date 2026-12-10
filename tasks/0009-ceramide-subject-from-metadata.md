@@ -80,6 +80,12 @@ report it as a note (count + a couple of example ids), do not invent a subject.
   else ignoring case and separators when that gives one row); subject, visit and lesion status come from that
   row. Samples not in the metadata, or without a subject or lesion status there, are left out with a note
   (count + examples, shown in the dashboard only).
+- The sample columns are matched to the metadata's `sample identifier`, else its `sample name` (maintainer: the
+  ceramide metadata has both; which one the data files use is to be confirmed on the real data).
+- 1806's observation unit identifier starts with the CMD number, not the study number (maintainer); `studies.toml`
+  already lists it as a 1806 prefix, so the patient number is read after it, as for skin and gut. The data file's
+  own `subject` row is not needed.
+- Metadata files with `backup` in the name are no longer used (0006 report: a backup copy was picked for 1806).
 - `modalities/ceramides.py` passes the combined metadata to the loader.
 - `discovery.py`: a `tape strip` sample source counts as skin, so its local severity is kept and a healthy
   volunteer's tape strip coded `HS` is healthy skin.
@@ -92,4 +98,6 @@ report it as a note (count + a couple of example ids), do not invent a subject.
 
 Per study: did ceramides load, and how many samples / patients; whether the spot-checks agreed (yes/no and how
 many checked, no ids); whether Overlap & added value and the ceramide Batch / Public-data views now run;
-any sample ids present in the matrix but missing from the metadata (count).
+any sample ids present in the matrix but missing from the metadata (count); whether the columns matched on the
+sample identifier or the sample name (in words); which metadata file each ceramide data file uses now (file names;
+no `backup` file).

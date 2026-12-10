@@ -35,6 +35,7 @@ ROUTINE = [
     (r"row\(s\) had a group of a disease the study does not have .*set to the patient's actual group", None),
     (r"skin sample\(s\) of healthy volunteers read as healthy skin \(lesion_site", None),
     (r"row\(s\) not read as ceramides: .*come from the metadata file, by sample id\)$", None),
+    (r"metadata file\(s\) with 'backup' in the name are not used: ", None),
     (r"skin row\(s\) of healthy volunteers without a lesion_status: read as healthy skin", None),
     # patients and samples matched as they should be
     (r"study \S+: (?P<n>\d+) of (?P<of>\d+) patients linked to the metadata file on", _all),

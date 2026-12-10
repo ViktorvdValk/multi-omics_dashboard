@@ -13,6 +13,11 @@ so in the old one.
   three studies, as for the skin and gut microbiome. A sample column without a metadata row is left out with a
   note (count), never given a guessed subject. Long tables and tables with ceramides as columns and a subject
   column load as before; the timepoint of those still comes from their own column.
+- **A metadata file with 'backup' in its name is never used** (maintainer). It is left out when the drive is scanned,
+  with a routine note naming it. *Why:* a backup copy of the 1806 lipidomics metadata was the most recently modified
+  file holding a data file's ids, so its rows were used (tasks/0006 report); the 2026-12-07 rule (most recently
+  modified first) still holds for the other files.
+- **The ceramide sample columns are matched on the metadata's sample identifier, else its sample name.**
 - **A tape strip is a skin sample of the metadata** (sample_source 'tape strip'), like a swab. *Why:* its local
   severity had been dropped (kept only for skin and blister rows), and a healthy volunteer's tape strip coded
   'HS' had no lesion status (2026-12-08 rule for healthy skin).

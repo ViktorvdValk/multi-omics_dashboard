@@ -14,8 +14,8 @@ def _ngid(path, rows):
     wb = Workbook()
     ws = wb.active
     ws.title = "Sample - NGID"
-    ws.append(["sample_identifier", "sequencing_id", "observation_unit_identifier", "sample_source", "lesion_site",
-               "diagnosis", "lesion_type", "visit", "global_severity", "local_severity"])
+    ws.append(["sample identifier", "sequencing id", "observation unit identifier", "sample source", "lesion site",
+               "diagnosis", "lesion_type", "visit", "global severity", "local severity", "sample name"])
     for r in rows:
         ws.append(r)
     wb.save(path)
@@ -24,11 +24,11 @@ def _ngid(path, rows):
 # 1806-style: the observation unit holds the study prefix and the patient number, the ceramide file's own
 # 'subject' row holds another (short) number that is not used
 NGID = [
-    ["TS9701", "", "CMD00304_97", "tape strip", "L1", "psoriasis", "", "0", "12", "3"],
-    ["TS9702", "", "CMD00304_97", "tape strip", "NL", "psoriasis", "", "0", "12", ""],
-    ["TS9801", "", "CMD00304_98", "tape strip", "L1", "psoriasis", "", "28", "8", "2"],
-    ["TS9901", "", "CMD00304_99", "tape strip", "HS", "healthy", "healthy", "0", "", ""],
-    ["SW9701", "DS91NBD01", "CMD00304_97", "skin swab", "L1", "psoriasis", "", "0", "12", "3"],
+    ["TS9701", "", "CMD00304_97", "tape strip", "L1", "psoriasis", "", "0", "12", "3", "P97V0L"],
+    ["TS9702", "", "CMD00304_97", "tape strip", "NL", "psoriasis", "", "0", "12", "", "P97V0N"],
+    ["TS9801", "", "CMD00304_98", "tape strip", "L1", "psoriasis", "", "28", "8", "2", "P98V28L"],
+    ["TS9901", "", "CMD00304_99", "tape strip", "HS", "healthy", "healthy", "0", "", "", "P99V0H"],
+    ["SW9701", "DS91NBD01", "CMD00304_97", "skin swab", "L1", "psoriasis", "", "0", "12", "3", "P97V0SW"],
 ]
 
 
@@ -97,3 +97,25 @@ def test_notes_for_samples_not_in_the_metadata(meta):
 def test_without_metadata_the_table_cannot_be_read():
     with pytest.raises(ValueError, match="matched to the metadata file by sample id"):
         CL.ceramide_dataset([(_wide(), "1806", "cer.csv")], None)
+
+
+def test_sample_columns_named_by_the_metadata_sample_name(meta):
+    # the matrix may name its samples by the metadata's 'sample name' instead of its 'sample identifier'
+    wide = _wide().rename(columns={"TS9701": "P97V0L", "ts9702": "p97v0n", "TS-9801": "P98V28L"})
+    ds = CL.ceramide_dataset([(wide, "1806", "cer.csv")], meta)
+    patients = ds.md["patient"].astype(str)
+    assert (patients == "1806|97").sum() == 2 and (patients == "1806|98").sum() == 1
+
+
+def test_backup_metadata_files_are_not_used(tmp_path):
+    study = tmp_path / "CHDR1806_TEST"
+    (study / "metadata").mkdir(parents=True)
+    (study / "processed").mkdir()
+    _ngid(study / "metadata" / "CHDR1806_lipids_metadata_V1.xlsx", NGID)
+    _ngid(study / "metadata" / "CHDR1806_lipids_metadata_V1_backup_.xlsx", NGID)
+    studies, _ = D.scan(str(tmp_path))
+    names = [p.name for p in studies[0].metadata]
+    assert names == ["CHDR1806_lipids_metadata_V1.xlsx"]
+    note = next(n for n in studies[0].notes if "backup" in n)
+    assert LN.is_routine(note)
+    assert D.is_backup("x_Backup.xlsx") and D.is_backup("x back-up.csv") and not D.is_backup("x_V2.xlsx")
