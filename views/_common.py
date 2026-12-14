@@ -1,6 +1,7 @@
-"""Helpers shared by the pages: the loaded data bundle, sidebar filters and result tables."""
+"""Helpers shared by the pages: the loaded data bundle, sidebar filters, persisted controls and subgroups."""
 from __future__ import annotations
 
+import copy
 import inspect
 import re
 
@@ -10,6 +11,7 @@ import streamlit as st
 
 import skin_engine as E
 import skin_plots as P
+import subgroups as SG
 
 # Streamlit replaced use_container_width=True by width="stretch"; support both. Older versions also have a
 # `width` parameter, but it only takes pixels (an int): the new API is recognised by its text default.
@@ -22,10 +24,89 @@ def _stretch(func) -> dict:
 
 STRETCH_PLOT = _stretch(st.plotly_chart)
 STRETCH_DF = _stretch(st.dataframe)
+HAS_PLOT_SELECT = "on_select" in inspect.signature(st.plotly_chart).parameters
+
+# Suffixes of transient widgets (buttons, charts, download buttons, selection events) that must not be
+# written back into session_state on page switch.
+_TRANSIENT_SUFFIXES = (
+    "_run", "_dl", "_add", "_del", "_save", "_rm", "_btn", "_clear",
+    "_fig", "_pca", "_pcoa", "_heat", "_scatter", "_cat", "_sel",
+)
+
+
+def persist_widget_state():
+    """Keep widget values across st.navigation page switches so analyses and filters persist."""
+    for k in list(st.session_state):
+        sk = str(k)
+        if sk.startswith("_") or sk in ("bundle", "custom_groups"):
+            continue
+        if sk.endswith("_analysis") or sk.endswith(_TRANSIENT_SUFFIXES):
+            continue
+        val = st.session_state[k]
+        # Skip Plotly selection objects / dataframes / complex non-widget objects
+        if isinstance(val, (str, int, float, bool, list, tuple)):
+            try:
+                st.session_state[k] = val
+            except Exception:
+                pass
+
+
+def custom_groups() -> dict:
+    """User-defined patient subgroups stored in session state."""
+    return st.session_state.setdefault("custom_groups", {})
+
+
+def save_subgroup(var_name: str, labels: pd.Series, source: str, description: str = "") -> str:
+    """Save a patient -> label Series under `var_name` in session state."""
+    clean = str(var_name).strip()
+    if not clean or clean in SG.CORE_META_COLUMNS:
+        clean = f"{clean or 'subgroup'}_group"
+    custom_groups()[clean] = {
+        "labels": labels.astype(str),
+        "source": source,
+        "description": description,
+    }
+    return clean
+
+
+def delete_subgroup(var_name: str):
+    custom_groups().pop(var_name, None)
+
+
+def with_custom_groups(md: pd.DataFrame) -> pd.DataFrame:
+    """Attach saved patient-level subgroups as metadata columns."""
+    return SG.apply_to_metadata(md, custom_groups())
 
 
 def plot(fig, key=None):
     st.plotly_chart(fig, key=key, **STRETCH_PLOT)
+
+
+def selectable_scatter(fig, patient_ids, key: str, source: str, default_name: str = ""):
+    """Render a Plotly scatter plot with lasso/box selection so the user can name and save a subgroup."""
+    if not HAS_PLOT_SELECT:
+        plot(fig, key=key)
+        return
+    event = st.plotly_chart(fig, key=key, on_select="rerun", selection_mode=("lasso", "box"), **STRETCH_PLOT)
+    selected = SG.extract_selected_patients(event, list(patient_ids) if patient_ids is not None else None)
+    if not selected:
+        return
+    with st.container(border=True):
+        st.caption(f"Lasso/box selection: **{len(selected)}** patient(s) selected out of "
+                   f"{len(pd.unique(list(patient_ids)))} shown.")
+        c1, c2, c3, c4 = st.columns([1.4, 1.4, 1.4, 1.0])
+        var_name = c1.text_input("Variable name", value=default_name or f"{source}_selection",
+                                 key=f"{key}_sel_var")
+        pos_name = c2.text_input("Selected label", value=default_name or "Selected",
+                                 key=f"{key}_sel_pos")
+        neg_name = c3.text_input("Other label (blank = 'not <label>')", value="",
+                                 key=f"{key}_sel_neg")
+        if c4.button("Save subgroup", key=f"{key}_sel_save", type="primary"):
+            labels = SG.build_from_selection(patient_ids, selected, name=pos_name, negative_name=neg_name)
+            saved = save_subgroup(var_name, labels, source=source,
+                                  description=f"Lasso/box selection ({len(selected)} patients)")
+            st.success(f"Saved subgroup **{saved}** ({labels.value_counts().to_dict()}). "
+                       "Available in Compare by and Subset explorer.")
 
 
 def table(df, **kw):
@@ -33,12 +114,16 @@ def table(df, **kw):
 
 
 def get_dataset(name, title):
-    """Return the Dataset or None (after telling the user what to load)."""
+    """Return the Dataset (with saved custom subgroups attached to .md) or None."""
     ds = st.session_state.get("bundle", {}).get("datasets", {}).get(name)
     if ds is None:
         st.title(title)
         st.info("This modality is not loaded. Open **Data setup** and load it; the other pages keep working "
                 "without it.")
+        return None
+    if custom_groups():
+        ds = copy.copy(ds)
+        ds.md = with_custom_groups(ds.md)
     return ds
 
 
@@ -200,15 +285,18 @@ def sidebar_settings(ds, key, skin_types=False):
     md = ds.md
     k = lambda name: f"{key}_{name}"
     tp_opts = E.timepoint_levels(md)
+    saved_cols = [c for c in custom_groups() if c in md and md[c].notna().any()]
     with st.sidebar:
         st.header("Comparison")
         factors = ["severity", "group", "study"] + (["skin_type"] if skin_types else []) + (["timepoint"] if len(tp_opts) > 1 else []) \
-            + (["site"] if len(ds.sites) > 1 else []) + (["local_severity"] if has_local_severity(md) else [])
+            + (["site"] if len(ds.sites) > 1 else []) + (["local_severity"] if has_local_severity(md) else []) + saved_cols
         factor = st.selectbox("Compare by", factors, key=k("factor"),
-                              help="Severity, group, study, skin type: between patients, per site. Timepoint: "
-                                   "paired within patient, per site. Site: paired within patient, per timepoint. "
+                              help="Severity, group, study, skin type, or any saved subgroup: between patients, per site. "
+                                   "Timepoint: paired within patient, per site. Site: paired within patient, per timepoint. "
                                    "Local severity: lesional samples only, tested as a score between patients and "
                                    "between the two lesions of a patient.")
+        if factor in custom_groups() and custom_groups()[factor].get("source") == ds.name:
+            st.caption("Note: this subgroup was defined on this same modality; testing it here is exploratory.")
         tp_mode = "separate"
         if factor != "timepoint" and len(tp_opts) > 1:
             tp_mode = st.selectbox("Timepoints are", ["separate", "average"], key=k("tpmode"),
@@ -221,6 +309,14 @@ def sidebar_settings(ds, key, skin_types=False):
                                   format_func={"separate": "analysed separately", "adjust": "pooled, adjusted for study"}.get)
         group_mode = st.selectbox("Disease groups are", ["separate", "adjust"], key=k("groupmode"),
                                   format_func={"separate": "analysed separately", "adjust": "pooled, adjusted for group"}.get)
+        if custom_groups():
+            with st.expander(f"Saved subgroups ({len(custom_groups())})"):
+                for gname, entry in list(custom_groups().items()):
+                    counts = entry["labels"].value_counts().to_dict()
+                    st.caption(f"**{gname}** ({entry.get('source', '')}): {counts}")
+                    if st.button(f"Remove {gname}", key=f"{key}_rm_{gname}"):
+                        delete_subgroup(gname)
+                        st.rerun()
         st.header("Sample filters")
         timepoints = st.multiselect("Timepoints", tp_opts, default=tp_opts, key=k("tp"),
                                     help="All timepoints by default. Comparing timepoints is paired: only patients "

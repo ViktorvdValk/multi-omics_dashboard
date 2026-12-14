@@ -16,6 +16,19 @@ from views import _common as C
 AXES = {"PCo1 vs PCo2": (0, 1), "PCo1 vs PCo3": (0, 2), "PCo2 vs PCo3": (1, 2)}
 
 
+def _attach_patient_customdata(fig, patients: list[str]):
+    """Ensure every scatter trace carries patient ids in customdata for lasso/box selection."""
+    idx = 0
+    for tr in fig.data:
+        n = len(getattr(tr, "x", []) or [])
+        if n == len(patients):
+            tr.customdata = [[p] for p in patients]
+        elif idx + n <= len(patients):
+            tr.customdata = [[p] for p in patients[idx:idx + n]]
+            idx += n
+    return fig
+
+
 def pick_var(prefix, datasets, base_name, base_md, default="severity", from_base=False) -> X.Var:
     """Row of select boxes that defines one variable: metadata, or a feature / summary index of any dataset.
     default: the metadata variable shown first; from_base: start on the base dataset's features instead."""
@@ -124,10 +137,14 @@ def _ordination(ds, md, datasets, base_name):
         return
     a, b = axes
     label = var.name if var.source == X.META and var.name == "severity" else var.label(datasets)
-    C.plot(P.scatter_figure(coords[:, a], coords[:, b], md, colour, label, title=title,
-                            xlab=f"PCo{a + 1} ({expl[a]:.1%})", ylab=f"PCo{b + 1} ({expl[b]:.1%})"), key="ex_pcoa")
-    st.caption("The ordination is calculated on the selected samples only. Numbers run from blue (lowest) to red "
-               "(highest); healthy volunteers are green when the colour is a severity score; grey = no value.")
+    fig = P.scatter_figure(coords[:, a], coords[:, b], md, colour, label, title=title,
+                           xlab=f"PCo{a + 1} ({expl[a]:.1%})", ylab=f"PCo{b + 1} ({expl[b]:.1%})")
+    patients = md["patient"].astype(str).tolist()
+    _attach_patient_customdata(fig, patients)
+    C.selectable_scatter(fig, patients, key="ex_pcoa", source=ds.name, default_name=f"{ds.name}_ord_group")
+    st.caption("The ordination is calculated on the selected samples only. Use box/lasso select to save a custom "
+               "subgroup of patients. Numbers run from blue (lowest) to red (highest); healthy volunteers are "
+               "green when the colour is a severity score; grey = no value.")
 
 
 def _two_variables(md, datasets, base_name):
@@ -161,7 +178,9 @@ def _two_variables(md, datasets, base_name):
             fig.update_xaxes(type="log")
         if logy:
             fig.update_yaxes(type="log")
-        C.plot(fig, key="ex_scatter")
+        patients = d["patient"].astype(str).tolist()
+        _attach_patient_customdata(fig, patients)
+        C.selectable_scatter(fig, patients, key="ex_scatter", source=base_name, default_name="scatter_group")
         if xs.nunique() > 1 and ys.nunique() > 1 and len(d) >= 4:
             rho, p = stats.spearmanr(xs.values, ys.values)
             note += f" Spearman rho = {rho:.2f}, p = {p:.3g}."
@@ -217,6 +236,7 @@ def render():
     if md.empty:
         st.warning("No samples for this choice.")
         return
+    md = C.with_custom_groups(md)
 
     st.subheader("2. Criteria")
     mask, texts, how = _criteria(datasets, base_name, md)

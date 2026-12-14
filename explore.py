@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 import skin_engine as E
+import subgroups as SG
 
 META = "Metadata"
 SAME = "same sample"
@@ -54,6 +55,10 @@ def meta_variables(base_md: pd.DataFrame, datasets: dict) -> list:
            and not (base_md[c].astype(str).str.strip() == "").all()]
     if any("local_severity" in ds.md and ds.md["local_severity"].notna().any() for ds in datasets.values()):
         out.insert(out.index("global_severity") if "global_severity" in out else len(out), PATIENT_LOCAL)
+    # Append any user-saved subgroup columns attached to base_md
+    for c in base_md.columns:
+        if c not in out and c not in SG.CORE_META_COLUMNS and base_md[c].notna().any():
+            out.append(c)
     return out
 
 

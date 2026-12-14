@@ -2,14 +2,14 @@
 import streamlit as st
 
 import modalities as R
+from views import _common as C
 from views import batch_reference, data_setup, explore, integrated, overlap
 
 st.set_page_config(page_title="Skin multi-omics", layout="wide")
 
-# Streamlit forgets the value of a widget when its page is not shown. The file locations of Data setup
-# (keys cfg_*) are written back on every run, so they survive a visit to another page.
-for _k in [k for k in st.session_state if str(k).startswith("cfg_")]:
-    st.session_state[_k] = st.session_state[_k]
+# Streamlit forgets the value of a widget when its page is not shown. Persist Data setup paths and
+# analysis control widgets across page switches so analyses and settings stay intact.
+C.persist_widget_state()
 
 pages = {
     "Data": [st.Page(data_setup.render, title="Data setup", url_path="data", default=True),

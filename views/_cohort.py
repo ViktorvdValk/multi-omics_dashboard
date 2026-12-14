@@ -12,6 +12,7 @@ import response as RS
 import skin_engine as E
 import skin_plots as P
 import study_config as SC
+import subgroups as SG
 import subtypes as ST
 from views import _common as C
 
@@ -168,12 +169,41 @@ def subtypes_tab(ds, key: str):
     pcs = res["variance"]
     plot = pd.DataFrame({"PC1": sc["PC1"], "PC2": sc["PC2"] if "PC2" in sc else 0.0,
                          "cluster": labels.astype(str), "disease": info["disease"].astype(str),
-                         "patient": z.index})
+                         "patient": z.index.astype(str)})
     fig = px.scatter(plot, x="PC1", y="PC2", color="cluster", symbol="disease", hover_name="patient",
-                     template=P.TEMPLATE, height=440,
+                     custom_data=["patient"], template=P.TEMPLATE, height=440,
                      labels={"PC1": f"PC1 ({pcs[0]:.0%})", "PC2": f"PC2 ({pcs[1]:.0%})" if len(pcs) > 1 else "PC2"},
                      title=f"{len(z)} patients, {res['k']} clusters (k-means on {res['n_pc']} PCs)")
-    C.plot(fig, key=f"{key}_st_pca")
+    st.caption("Tip: use the box or lasso tool in the plot toolbar to select a custom subgroup of patients directly.")
+    C.selectable_scatter(fig, plot["patient"].tolist(), key=f"{key}_st_pca", source=ds.name,
+                         default_name=f"{ds.name}_lasso")
+
+    with st.container(border=True):
+        st.markdown("**Save clusters for reuse in other analyses**")
+        cluster_ids = sorted(labels.astype(str).unique())
+        s1, s2 = st.columns([2, 1])
+        var_name = s1.text_input("Variable name", value=f"{ds.name}_subtypes", key=f"{key}_st_save_var")
+        if s2.button("Save all clusters", key=f"{key}_st_save_all", type="primary"):
+            saved_labels = SG.build_from_clusters(labels)
+            saved = C.save_subgroup(var_name, saved_labels, source=ds.name,
+                                    description=f"Subtypes ({res['k']} clusters, {site}, {visit})")
+            st.success(f"Saved **{saved}** ({saved_labels.value_counts().to_dict()}). "
+                       "Available in Compare by and Subset explorer.")
+        st.caption("Or combine one or more clusters into a named subgroup (blank other-label defaults to 'not <name>'):")
+        m1, m2, m3, m4 = st.columns([1.4, 1.3, 1.3, 1.0])
+        chosen = m1.multiselect("Select cluster(s)", cluster_ids, key=f"{key}_st_pick")
+        sub_name = m2.text_input("Subgroup label", value="", placeholder="e.g. high_ceramide", key=f"{key}_st_subname")
+        neg_name = m3.text_input("Other label (optional)", value="", placeholder="defaults to 'not <label>'",
+                                 key=f"{key}_st_negname")
+        if m4.button("Save subgroup", key=f"{key}_st_save_sub", disabled=not chosen):
+            saved_labels = SG.build_from_clusters(labels, selected_clusters=chosen, name=sub_name,
+                                                  negative_name=neg_name)
+            target_var = var_name if var_name.strip() != f"{ds.name}_subtypes" else (sub_name.strip() or f"{ds.name}_cluster_{'_'.join(chosen)}")
+            saved = C.save_subgroup(target_var, saved_labels, source=ds.name,
+                                    description=f"Clusters {chosen} ({site}, {visit})")
+            st.success(f"Saved **{saved}** ({saved_labels.value_counts().to_dict()}). "
+                       "Available in Compare by and Subset explorer.")
+
     C.table(ST.cluster_features(z, labels))
     resp = RS.classify(md)
     assoc = ST.associations(labels, info, resp["response"] if not resp.empty else None)
