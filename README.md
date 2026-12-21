@@ -7,11 +7,12 @@ every modality.
 ## Run
 
 **Windows (myDRE), no coding:** double-click **`Start dashboard.cmd`** in this folder (or a shortcut to it:
-right-click > *Send to* > *Desktop (create shortcut)*). It finds your Anaconda environment with Streamlit (or
-the project environment from `hermes\install-hermes.cmd`), starts the dashboard and opens it in the browser;
-close the black window to stop it. If it finds no Streamlit it lists what it checked and how to fix it; if it picks
-the wrong Anaconda environment, set the user environment variable `MULTIOMICS_CONDA_ENV` to the right name or folder
-(the logic is in `launch\start-dashboard.ps1`).
+right-click > *Send to* > *Desktop (create shortcut)*). The first time it builds the dashboard's own Python
+environment for your Windows account in `%LOCALAPPDATA%\venvs\<this folder>` (a few minutes; it needs Anaconda for
+the Python and pip's internet access); after that it starts in seconds. It opens the dashboard in the browser; close
+the black window to stop it. It installs `requirements-lock.txt` (the versions of `uv.lock`, made with
+`uv export --frozen --no-hashes --no-dev --no-emit-project -o requirements-lock.txt`) and installs again after a
+`git pull` that changes it. To rebuild, delete that environment folder. Details: `launch\start-dashboard.ps1`.
 
 From a terminal:
 
