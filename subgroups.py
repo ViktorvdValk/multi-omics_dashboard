@@ -47,7 +47,8 @@ def build_from_selection(
     negative_name: str = "",
 ) -> pd.Series:
     """Build a patient -> label Series from a lasso/box scatter-plot selection."""
-    patients = pd.Index([str(p) for p in pd.unique(list(all_patients)) if pd.notna(p)])
+    # dict.fromkeys keeps the first occurrence in order (pd.unique no longer takes a list in pandas 3)
+    patients = pd.Index(list(dict.fromkeys(str(p) for p in all_patients if pd.notna(p))), dtype=object)
     chosen = {str(p) for p in selected_patients if pd.notna(p)}
     pos = str(name).strip() or "Selected"
     neg = str(negative_name).strip() or negative_label(pos)

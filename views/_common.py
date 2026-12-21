@@ -107,7 +107,7 @@ def selectable_scatter(fig, patient_ids, key: str, source: str, default_name: st
         return
     with st.container(border=True):
         st.caption(f"Lasso/box selection: **{len(selected)}** patient(s) selected out of "
-                   f"{len(pd.unique(list(patient_ids)))} shown.")
+                   f"{pd.Index(list(patient_ids)).nunique(dropna=False)} shown.")
         c1, c2, c3, c4 = st.columns([1.4, 1.4, 1.4, 1.0])
         var_name = c1.text_input("Variable name", value=default_name or f"{source}_selection",
                                  key=f"{key}_sel_var")
