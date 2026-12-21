@@ -31,16 +31,30 @@ HAS_PLOT_SELECT = "on_select" in inspect.signature(st.plotly_chart).parameters
 _TRANSIENT_SUFFIXES = (
     "_run", "_dl", "_add", "_del", "_save", "_rm", "_btn", "_clear",
     "_fig", "_pca", "_pcoa", "_heat", "_scatter", "_cat", "_sel",
+    "_save_all", "_save_sub",
 )
+# Buttons whose key does not end in one of the suffixes above. Streamlit does not raise when such a key is written
+# (so a try/except does not help): it raises later, when the button is drawn. tests/test_persist_keys.py checks that
+# every button key in the code is caught here.
+_TRANSIENT_PREFIXES = ("btn_",)
+_TRANSIENT_INFIXES = ("_rm_",)
+_TRANSIENT_KEYS = frozenset({"int_test", "int_combtest", "energy_addratio"})
+
+
+def is_transient_key(key) -> bool:
+    """True for keys that persist_widget_state must not write back (buttons, charts, selections, analyses)."""
+    sk = str(key)
+    if sk.startswith("_") or sk in ("bundle", "custom_groups") or sk in _TRANSIENT_KEYS:
+        return True
+    if sk.endswith("_analysis") or sk.endswith(_TRANSIENT_SUFFIXES) or sk.startswith(_TRANSIENT_PREFIXES):
+        return True
+    return any(part in sk for part in _TRANSIENT_INFIXES)
 
 
 def persist_widget_state():
     """Keep widget values across st.navigation page switches so analyses and filters persist."""
     for k in list(st.session_state):
-        sk = str(k)
-        if sk.startswith("_") or sk in ("bundle", "custom_groups"):
-            continue
-        if sk.endswith("_analysis") or sk.endswith(_TRANSIENT_SUFFIXES):
+        if is_transient_key(k):
             continue
         val = st.session_state[k]
         # Skip Plotly selection objects / dataframes / complex non-widget objects
