@@ -6,6 +6,14 @@ every modality.
 
 ## Run
 
+**Windows (myDRE), no coding:** double-click **`Start dashboard.cmd`** in this folder (or a shortcut to it:
+right-click > *Send to* > *Desktop (create shortcut)*). It finds your Anaconda environment with Streamlit (or
+the project environment from `hermes\install-hermes.cmd`), starts the dashboard and opens it in the browser;
+close the black window to stop it. If it picks the wrong Anaconda environment, set the user environment variable
+`MULTIOMICS_CONDA_ENV` to the right name.
+
+From a terminal:
+
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
